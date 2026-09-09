@@ -11,7 +11,7 @@ from tests.support.server import TestServer
 def test_forked_child_gets_hyperly_error(server: TestServer) -> None:
     c = Client()
     c.get(server.url("/warm"))  # make sure the runtime exists before forking
-    pid = os.fork()
+    pid = os.fork()  # type: ignore[attr-defined,unused-ignore]  # no fork on Windows
     if pid == 0:
         try:
             c.get(server.url("/child"))
