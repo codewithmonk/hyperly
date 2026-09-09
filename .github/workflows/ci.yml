@@ -61,7 +61,8 @@ jobs:
       - name: Python ${{ matrix.python }} for the pipeline venvs
         run: uv python install ${{ matrix.python }}
       - run: uv sync --group dev
-      - run: cargo install cargo-deny --locked
+      - uses: taiki-e/install-action@v2
+        with: {tool: cargo-deny}
       - name: Pipeline
         run: uv run python scripts/pipeline.py
         env:
