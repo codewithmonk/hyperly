@@ -279,3 +279,13 @@ Early checks that decide later design. Start them at the beginning and run them 
 ## Summary
 
 Total tasks: 105.
+
+---
+
+## Phase 13: Convergence
+
+- [X] T106 [US4] Stop a huge finite `timeout` (for example `1e300`) from panicking in `Duration::from_secs_f64`; reject it as `InvalidRequestError` in `_validated_args` (cap at a documented maximum) and use `Duration::try_from_secs_f64` in `fetch` as a backstop, per FR-008, US4/AC5, data-model.md Request parameters.timeout (contradicts; CRITICAL for the "process stays healthy" guarantee, HIGH). File: `python/hyperly/_client.py`, `src/fetch.rs`. Accept: `Client().get(url, timeout=1e300)` raises `InvalidRequestError`, never `PanicException`; a new case in `tests/unit/test_validation.py` fails before and passes after.
+- [X] T107 [US4] Raise `InvalidRequestError` for a `max_body_size` above the engine's `u64` range (for example `2**64`) instead of leaking `OverflowError`, per data-model.md Request parameters.max_body_size (partial). File: `python/hyperly/_client.py`. Accept: new case in `tests/unit/test_validation.py` fails before and passes after; zero connections made.
+- [X] T108 [US4] Make every `InvalidRequestError` raised from Python validation carry `category`, `host` and `message` like the Rust-raised ones, per data-model.md Library errors.category, Library errors.host, Library errors.message and FR-009 (partial). File: `python/hyperly/_client.py`. Accept: `tests/unit/test_error_messages.py` gains a case asserting those three attributes on a validation error; fails before, passes after.
+- [X] T109 [US1] Make the exception classes report a public `__module__` (`hyperly`) instead of `hyperly._native`, then drop the exemption list from the public-surface test, per FR-002 and T010 (contradicts, MEDIUM). File: `src/error.rs`. Accept: `hyperly.HyperlyError.__module__ == "hyperly"` and `tests/packaging/test_public_surface.py` passes with no exempted names.
+- [X] T110 [US5] Tighten the "stops reading soon after the limit" assertion to a realistic bound (observed: 1.2 MiB sent for a 100 KB limit on a 500 MB body; assert under limit plus 16 MiB), per spec US5/AC1 and T059 (partial, LOW). File: `tests/integration/test_body_limit.py`. Accept: the test passes and fails if the engine buffers the whole body (check by temporarily removing the running-total check).

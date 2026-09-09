@@ -4,12 +4,12 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyTuple, PyType};
 use pyo3::{create_exception, PyTypeInfo};
 
-create_exception!(_native, HyperlyError, PyException);
-create_exception!(_native, InvalidRequestError, HyperlyError);
-create_exception!(_native, BodyTooLargeError, HyperlyError);
-create_exception!(_native, TransportError, HyperlyError);
-create_exception!(_native, DnsError, TransportError);
-create_exception!(_native, ConnectError, TransportError);
+create_exception!(hyperly, HyperlyError, PyException);
+create_exception!(hyperly, InvalidRequestError, HyperlyError);
+create_exception!(hyperly, BodyTooLargeError, HyperlyError);
+create_exception!(hyperly, TransportError, HyperlyError);
+create_exception!(hyperly, DnsError, TransportError);
+create_exception!(hyperly, ConnectError, TransportError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -25,7 +25,7 @@ fn timeout_type(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
                 ],
             )?;
             let ns = PyDict::new(py);
-            ns.set_item("__module__", "hyperly._native")?;
+            ns.set_item("__module__", "hyperly")?;
             let t = PyType::type_object(py).call1(("TimeoutError", bases, ns))?;
             Ok(t.cast_into::<PyType>()?.unbind())
         })?

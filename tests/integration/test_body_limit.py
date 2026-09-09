@@ -40,5 +40,6 @@ def test_aborts_reading_soon_after_limit(server: TestServer) -> None:
     url = server.route("/stream", Route(generated_size=200_000_000))
     with pytest.raises(BodyTooLargeError):
         Client().get(url, max_body_size=LIMIT)
-    # kernel socket buffers hold more than one chunk, so allow generous slack
-    assert server.sent.get("/stream", 0) < 100 * 1024 * 1024 + CHUNK
+    # socket buffers hold some data beyond the limit (about 1.2 MiB observed); 16 MiB still
+    # fails if the engine buffers the whole 200 MB body
+    assert server.sent.get("/stream", 0) < LIMIT + 16 * 1024 * 1024 + CHUNK
