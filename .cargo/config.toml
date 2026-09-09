@@ -1,0 +1,4 @@
+# pyo3's `extension-module` leaves Python symbols undefined, which the macOS linker rejects when
+# linking `cargo test` binaries (maturin adds this itself for wheel builds).
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
