@@ -10,6 +10,17 @@ from tests.conftest import Counts, closed_port
 from tests.support.server import Route, TestServer
 
 
+async def _settle() -> None:
+    """Wait until the thread count stops changing (the test server's handler threads wind down)."""
+    last = -1
+    for _ in range(50):
+        n = threading.active_count()
+        if n == last:
+            return
+        last = n
+        await asyncio.sleep(0.1)
+
+
 async def test_no_leaks_after_1000_requests(
     server: TestServer, snapshot: Callable[[int], Counts]
 ) -> None:
@@ -17,6 +28,7 @@ async def test_no_leaks_after_1000_requests(
     server.route("/trunc", Route(body=b"x" * 500, truncate_after=10))
     Client().get(server.url("/warm"))  # start the runtime threads before the baseline
     gc.collect()
+    await _settle()
     base = snapshot(server.port)
     tasks_before = len(asyncio.all_tasks())
 
@@ -46,7 +58,7 @@ async def test_no_leaks_after_1000_requests(
     await asyncio.sleep(0.2)
 
     after = snapshot(server.port)
-    assert after.connections == base.connections
-    assert after.threads == base.threads
+    assert after.connections <= base.connections
+    assert after.threads <= base.threads  # fewer is fine: a server thread may outlive the baseline
     assert len(asyncio.all_tasks()) == tasks_before
-    assert threading.active_count() == base.threads
+    assert threading.active_count() <= base.threads
