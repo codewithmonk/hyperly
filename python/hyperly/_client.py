@@ -11,13 +11,27 @@ DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_BODY_SIZE = 64 * 1024 * 1024
 
 
+MAX_TIMEOUT = 365 * 24 * 3600.0  # one year; larger values are almost certainly mistakes
+_U64_MAX = 2**64 - 1
+
+
+def _invalid(detail: str) -> _native.InvalidRequestError:
+    """Same shape as the Rust-raised errors: category, host, message."""
+    message = f"invalid_request error: {detail}"
+    e = _native.InvalidRequestError(message)
+    e.category, e.host, e.message = "invalid_request", None, message
+    return e
+
+
 def _validated_args(timeout: float, max_body_size: int) -> tuple[float, int]:
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-        raise _native.InvalidRequestError("timeout must be a number")
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise _native.InvalidRequestError("timeout must be finite and greater than 0")
-    if isinstance(max_body_size, bool) or not isinstance(max_body_size, int) or max_body_size < 0:
-        raise _native.InvalidRequestError("max_body_size must be an integer >= 0")
+        raise _invalid("timeout must be a number")
+    if not math.isfinite(timeout) or not 0 < timeout <= MAX_TIMEOUT:
+        raise _invalid(f"timeout must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
+    if isinstance(max_body_size, bool) or not isinstance(max_body_size, int):
+        raise _invalid("max_body_size must be an integer")
+    if not 0 <= max_body_size <= _U64_MAX:
+        raise _invalid("max_body_size must be between 0 and 2**64 - 1")
     return float(timeout), max_body_size
 
 
