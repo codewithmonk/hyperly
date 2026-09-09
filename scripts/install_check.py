@@ -28,7 +28,7 @@ def main() -> int:
         )
         # run from the repo root so `tests` is importable, but the package comes from site-packages
         env = {**os.environ, "PYTHONPATH": str(root)}
-        return subprocess.run([str(py), "-m", "pytest", "-q", *pytest_args], cwd=root, env=env).returncode
+        return subprocess.run([str(py), "-m", "pytest", "-q", "--durations=15", *pytest_args], cwd=root, env=env).returncode
 
 
 if __name__ == "__main__":
