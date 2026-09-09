@@ -1,30 +1,54 @@
 name: ci
+# Pull requests run a small matrix. The full matrix (every OS x Python, musl, Windows NASM,
+# arm) runs nightly and on demand, so the PR check stays quick.
 on:
   pull_request:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true  # a new push supersedes the older run
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      oses: ${{ steps.m.outputs.oses }}
+    steps:
+      - id: m
+        shell: python
+        run: |
+          import itertools, json, os
+          full = os.environ["GITHUB_EVENT_NAME"] != "pull_request"
+          if full:
+              oses = ["ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-latest", "windows-latest", "windows-11-arm"]
+              entries = [{"os": o, "python": p} for o, p in itertools.product(oses, ["3.13", "3.14", "3.14t", "3.15", "3.15t"])
+                         if (o, p) != ("windows-11-arm", "3.15t")]
+              entries += [{"os": "ubuntu-latest", "python": "3.13", "container": "alpine:3.22"},
+                          {"os": "ubuntu-24.04-arm", "python": "3.13", "container": "alpine:3.22"}]
+          else:
+              oses = ["ubuntu-latest", "macos-latest", "windows-latest"]
+              entries = [{"os": "ubuntu-latest", "python": "3.13"}, {"os": "ubuntu-latest", "python": "3.14t"},
+                         {"os": "macos-latest", "python": "3.13"}, {"os": "windows-latest", "python": "3.13"}]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"matrix={json.dumps({'include': entries})}\noses={json.dumps(oses)}\n")
+
   pipeline:
     name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.container && ' / musl' || '' }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
-        python: ["3.13", "3.14", "3.14t", "3.15", "3.15t"]
-        include:
-          # musl: Alpine containers with ca-certificates (x86_64 and aarch64)
-          - {os: ubuntu-latest, python: "3.13", container: "alpine:3.22"}
-          - {os: ubuntu-24.04-arm, python: "3.13", container: "alpine:3.22"}
-          - {os: windows-latest, python: "3.13", nasm: "1"}
-        exclude:
-          # the free-threaded wheels are per-version; keep one GIL-build leg per platform for abi3
-          - {os: windows-11-arm, python: "3.15t"}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
-      AWS_LC_SYS_PREBUILT_NASM: ${{ matrix.nasm || (startsWith(matrix.os, 'windows') && !contains(matrix.os, 'arm') && '1' || '') }}
+      AWS_LC_SYS_PREBUILT_NASM: ${{ startsWith(matrix.os, 'windows') && !contains(matrix.os, 'arm') && '1' || '' }}
     steps:
       - name: Alpine prerequisites
         if: matrix.container
@@ -49,12 +73,12 @@ jobs:
 
   clean-install:
     name: clean install on ${{ matrix.os }}
-    needs: pipeline
+    needs: [plan, pipeline]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
+        os: ${{ fromJSON(needs.plan.outputs.oses) }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
