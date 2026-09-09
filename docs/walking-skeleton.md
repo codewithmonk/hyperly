@@ -4,8 +4,8 @@ Hyperly here is a thin Python API over a Rust HTTP engine, built to prove the Py
 
 | Setting | Value |
 |---|---|
-| Per-request timeout | 30 s (`timeout=`, finite and > 0) |
-| Body limit | 64 MiB (`max_body_size=`, ≥ 0); a body exactly at the limit succeeds |
+| Per-request timeout | 30 s (`timeout=`, > 0 and at most one year) |
+| Body limit | 64 MiB (`max_body_size=`, 0 to 2**64-1); a body exactly at the limit succeeds |
 | Connection pool | 16 idle connections per host, 30 s idle timeout |
 | Response header cap | reqwest/hyper default of 100 headers (not changed, not tested here) |
 | Tokio worker threads | one per CPU core (Tokio default), shared by every client in the process |

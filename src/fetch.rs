@@ -42,9 +42,11 @@ pub async fn fetch(
     max_body_size: u64,
 ) -> Result<Fetched, EngineError> {
     let (u, host) = parse_url(url)?;
+    let timeout = Duration::try_from_secs_f64(timeout)
+        .map_err(|_| EngineError::invalid("timeout out of range"))?;
     let mut resp = client
         .get(u)
-        .timeout(Duration::from_secs_f64(timeout))
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| map_reqwest_error(&e, &host))?;
