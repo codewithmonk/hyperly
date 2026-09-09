@@ -14,7 +14,9 @@ jobs:
         with: {components: "rustfmt, clippy"}
       - uses: Swatinem/rust-cache@v2
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --group dev && cargo install cargo-deny --locked
+      - uses: taiki-e/install-action@v2
+        with: {tool: cargo-deny}
+      - run: uv sync --group dev
       - name: Run the pipeline 10 times on one commit; outcomes must match and each run stay under 15 minutes
         shell: bash
         run: |

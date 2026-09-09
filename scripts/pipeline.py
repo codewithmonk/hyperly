@@ -18,13 +18,15 @@ if TARGET:
     TARGET = subprocess.run(["uv", "python", "find", TARGET], capture_output=True, text=True, check=True).stdout.strip()
     os.environ["PIPELINE_PYTHON"] = TARGET
 
+# clippy, cargo test and the wheel build all use the release profile, so the heavy native
+# dependencies (aws-lc) are compiled once instead of once per profile.
 STEPS: list[tuple[str, list[str]]] = [
     ("lint-fmt", ["cargo", "fmt", "--check"]),
-    ("lint-clippy", ["cargo", "clippy", "--", "-D", "warnings"]),
+    ("lint-clippy", ["cargo", "clippy", "--release", "--", "-D", "warnings"]),
     ("lint-deny", ["cargo", "deny", "check"]),
     ("lint-ruff", [PY, "-m", "ruff", "check", "."]),
     ("lint-mypy", [PY, "-m", "mypy", "python", "tests"]),
-    ("cargo-test", ["cargo", "test"]),
+    ("cargo-test", ["cargo", "test", "--release"]),
     ("build", [PY, "-m", "maturin", "build", "--release", "-i", TARGET or PY]),
     ("packaging", [PY, "scripts/install_check.py", "@WHEEL@", "tests/packaging"]),
     ("tests", [PY, "scripts/install_check.py", "@WHEEL@", "tests/unit", "tests/integration"]),
