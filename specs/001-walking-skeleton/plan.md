@@ -113,3 +113,20 @@ The deferrals below (SSRF policy, partial cancellation, narrower error hierarchy
 | Genuine cancellation only partly delivered (II) | Cancel tokens are explicitly out of scope | Implementing tokens here would break the "walking skeleton" size limit |
 | Error hierarchy narrower than Principle V (no TLS, cancellation, redirect, status, serialization classes) | The skeleton has no feature that can raise them; FR-008 lists the five categories it can produce | Defining unused classes now would be untested public API that later features may need to reshape |
 | Free-threaded scope narrowed to 3.14t/3.15t | PyO3 ≥ 0.29 no longer supports 3.13t (research D-2) | Pinning PyO3 0.28 would keep 3.13t but forgo `abi3t` and leave the stack two minors behind |
+
+## Final Constitution Check (after implementation, 2026-12-10)
+
+Evidence is from Linux x86_64 only; macOS and Windows have not been run.
+
+| Principle | Final status | Evidence |
+|-----------|--------------|----------|
+| I Secure by default | Pass with the SSRF deferral | `test_tls_rejects_self_signed.py` (rejected), `test_https_trusted.py` (trusted CA accepted), `cargo test pq_hybrid_enabled` (X25519MLKEM768 offered, one rustls version), redirects never followed (`test_redirect_not_followed.py`). SSRF policy still deferred. |
+| II Genuine cancellation | Partial, as planned | `test_task_cancel.py` covers connect and awaiting-headers only; cancel tokens deferred. |
+| III Bounded resources | Pass | `test_body_limit.py`, `test_memory_bound.py`, pool settings in `src/fetch.rs`. The 100-header cap is the hyper default and is not tested. |
+| IV Predictable configuration | Pass | One Rust `fetch` core serves both paths; `tests/unit/test_validation.py`, `test_defaults.py`. |
+| V Clean public API | Partial, as planned | `hyperly._native` private (`test_public_surface.py`), `py.typed` shipped, names match the contract (`test_public_names_match_contract.py`). Exception classes live in `hyperly._native` and are re-exported, so their `__module__` is `hyperly._native`. |
+| VI No copied reference defects | Pass | `test_empty_body.py` (204, 205, 304, zero-length 200); non-2xx returned, not raised (`test_sync_non2xx.py`). |
+| VII Test discipline | Pass | normal, failure, concurrency (`test_async_concurrent.py`, `test_threads.py`), cleanup (`test_cleanup.py`), event-loop latency, memory; `cargo test` for error mapping, sanitising, runtime, TLS provider. |
+| VIII Parity tracking | Pass | `docs/parity-matrix.md`. |
+| IX Quality gates | Pass locally | `python scripts/pipeline.py` green on Linux (rustfmt, clippy, cargo deny, ruff, mypy). Not yet green in CI. |
+| X Documented behaviour | Pass | `docs/walking-skeleton.md`, `docs/pipeline.md`. |

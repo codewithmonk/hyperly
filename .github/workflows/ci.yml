@@ -1,0 +1,72 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  pipeline:
+    name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.container && ' / musl' || '' }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
+        python: ["3.13", "3.14", "3.14t", "3.15", "3.15t"]
+        include:
+          # musl: Alpine containers with ca-certificates (x86_64 and aarch64)
+          - {os: ubuntu-latest, python: "3.13", container: "alpine:3.22"}
+          - {os: ubuntu-24.04-arm, python: "3.13", container: "alpine:3.22"}
+          - {os: windows-latest, python: "3.13", nasm: "1"}
+        exclude:
+          # the free-threaded wheels are per-version; keep one GIL-build leg per platform for abi3
+          - {os: windows-11-arm, python: "3.15t"}
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: ${{ matrix.nasm || (startsWith(matrix.os, 'windows') && !contains(matrix.os, 'arm') && '1' || '') }}
+    steps:
+      - name: Alpine prerequisites
+        if: matrix.container
+        run: apk add --no-cache build-base curl git bash ca-certificates python3 py3-pip
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: {components: "rustfmt, clippy"}
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Python ${{ matrix.python }} for the pipeline venvs
+        run: uv python install ${{ matrix.python }}
+      - run: uv sync --group dev
+      - run: cargo install cargo-deny --locked
+      - name: Pipeline
+        run: uv run python scripts/pipeline.py
+        env:
+          PIPELINE_PYTHON: ${{ matrix.python }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.python }}${{ matrix.container && '-musl' || '' }}
+          path: target/wheels/*.whl
+
+  clean-install:
+    name: clean install on ${{ matrix.os }}
+    needs: pipeline
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest, windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-${{ matrix.os }}-3.13
+          path: wheels
+          merge-multiple: true
+      - name: Install the wheel with no toolchain use and run the packaging tests
+        shell: bash
+        run: |
+          start=$(date +%s)
+          uv run --no-project python scripts/install_check.py "$(ls wheels/*.whl | head -1)" tests/packaging
+          echo "wheel download to first successful run: $(( $(date +%s) - start )) s (SC-001 budget 120 s)"
