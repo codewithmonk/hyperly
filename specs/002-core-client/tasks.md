@@ -65,17 +65,17 @@ Only the shared send path and a test server that can see requests. Everything el
 
 ### Tests
 
-- [ ] T016 [P] [US2] Write table-driven tests for header and parameter merging, `None` removal, URL-query precedence (data-model.md Merge order) and unchanged client defaults across concurrent requests. File: `tests/unit/test_merge.py`. Accept: `uv run pytest tests/unit/test_merge.py` collects and fails because the behaviour is missing.
-- [ ] T017 [P] [US2] Write tests for query and form serialization (spec FR-010): each value type, the three list styles, nesting, `None` inside containers, percent-encoding, unsupported types. File: `tests/unit/test_query.py`. Accept: `uv run pytest tests/unit/test_query.py` collects and fails because the behaviour is missing.
-- [ ] T018 [P] [US2] Write tests for sending repeated headers, refusing bad header names and non-Latin-1 values, and base-origin scoping of client credential and named sensitive headers across two servers (spec FR-009, FR-011). File: `tests/integration/test_headers_wire.py`. Accept: `uv run pytest tests/integration/test_headers_wire.py` collects and fails because the behaviour is missing.
+- [X] T016 [P] [US2] Write table-driven tests for header and parameter merging, `None` removal, URL-query precedence (data-model.md Merge order) and unchanged client defaults across concurrent requests. File: `tests/unit/test_merge.py`. Accept: `uv run pytest tests/unit/test_merge.py` collects and fails because the behaviour is missing.
+- [X] T017 [P] [US2] Write tests for query and form serialization (spec FR-010): each value type, the three list styles, nesting, `None` inside containers, percent-encoding, unsupported types. File: `tests/unit/test_query.py`. Accept: `uv run pytest tests/unit/test_query.py` collects and fails because the behaviour is missing.
+- [X] T018 [P] [US2] Write tests for sending repeated headers, refusing bad header names and non-Latin-1 values, and base-origin scoping of client credential and named sensitive headers across two servers (spec FR-009, FR-011). File: `tests/integration/test_headers_wire.py`. Accept: `uv run pytest tests/integration/test_headers_wire.py` collects and fails because the behaviour is missing.
 
 ### Implementation
 
-- [ ] T019 [US2] Add `headers`, `params`, `list_style` and `sensitive_headers` settings with their merge functions (data-model.md CS.headers, CS.params, CS.list_style, CS.sensitive_headers). File: `python/hyperly/_config.py`. Accept: `uv run pytest tests/unit/test_merge.py` passes
-- [ ] T020 [US2] Implement query serialization and use it for form bodies too. File: `python/hyperly/_build.py`. Accept: `uv run pytest tests/unit/test_query.py tests/unit/test_build_body.py` passes
-- [ ] T021 [US2] Accept scoped headers and a scope URL in `send`, adding them only when the target's scheme, host and port match. File: `src/exchange.rs`, `src/engine.rs`. Accept: `cargo test` passes with origin cases including default ports.
-- [ ] T022 [US2] Wire client constructor arguments and per-request overrides into the shared request path, splitting client headers into scoped and unscoped. File: `python/hyperly/_client.py`, `python/hyperly/_native.pyi`. Accept: `uv run pytest tests/unit tests/integration/test_headers_wire.py` passes
-- [ ] T023 [US2] Document the merge and serialization tables and add or update its parity rows (headers, query parameters, base options). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 2 appears in the guide, each parity row names its test file, and its examples run.
+- [X] T019 [US2] Add `headers`, `params`, `list_style` and `sensitive_headers` settings with their merge functions (data-model.md CS.headers, CS.params, CS.list_style, CS.sensitive_headers). File: `python/hyperly/_config.py`. Accept: `uv run pytest tests/unit/test_merge.py` passes
+- [X] T020 [US2] Implement query serialization and use it for form bodies too. File: `python/hyperly/_build.py`. Accept: `uv run pytest tests/unit/test_query.py tests/unit/test_build_body.py` passes
+- [X] T021 [US2] Accept scoped headers and a scope URL in `send`, adding them only when the target's scheme, host and port match. File: `src/exchange.rs`, `src/engine.rs`. Accept: `cargo test` passes with origin cases including default ports.
+- [X] T022 [US2] Wire client constructor arguments and per-request overrides into the shared request path, splitting client headers into scoped and unscoped. File: `python/hyperly/_client.py`, `python/hyperly/_native.pyi`. Accept: `uv run pytest tests/unit tests/integration/test_headers_wire.py` passes
+- [X] T023 [US2] Document the merge and serialization tables and add or update its parity rows (headers, query parameters, base options). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 2 appears in the guide, each parity row names its test file, and its examples run.
 
 ---
 
