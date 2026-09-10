@@ -1,0 +1,156 @@
+use pyo3::exceptions::{PyException, PyTimeoutError};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyTuple, PyType};
+use pyo3::{create_exception, PyTypeInfo};
+
+create_exception!(hyperly, HyperlyError, PyException);
+create_exception!(hyperly, InvalidRequestError, HyperlyError);
+create_exception!(hyperly, BodyTooLargeError, HyperlyError);
+create_exception!(hyperly, TransportError, HyperlyError);
+create_exception!(hyperly, DnsError, TransportError);
+create_exception!(hyperly, ConnectError, TransportError);
+
+static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+/// `hyperly.TimeoutError`: a `TransportError` that is also the builtin `TimeoutError`.
+fn timeout_type(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
+    Ok(TIMEOUT
+        .get_or_try_init(py, || -> PyResult<Py<PyType>> {
+            let bases = PyTuple::new(
+                py,
+                [
+                    TransportError::type_object(py),
+                    PyTimeoutError::type_object(py),
+                ],
+            )?;
+            let ns = PyDict::new(py);
+            ns.set_item("__module__", "hyperly")?;
+            let t = PyType::type_object(py).call1(("TimeoutError", bases, ns))?;
+            Ok(t.cast_into::<PyType>()?.unbind())
+        })?
+        .bind(py))
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Invalid,
+    TooLarge,
+    Dns,
+    Connect,
+    Timeout,
+    Transport,
+    Closed,
+}
+
+/// Engine failure with no Python types, so the core is testable without an interpreter.
+/// `message` is built from category and host only (FR-009).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineError {
+    pub kind: Kind,
+    pub host: Option<String>,
+    pub message: String,
+}
+
+impl EngineError {
+    pub fn new(kind: Kind, host: Option<&str>, detail: &str) -> Self {
+        let category = category(&kind);
+        let message = match host {
+            Some(h) => format!("{category} error for host '{h}': {detail}"),
+            None => format!("{category} error: {detail}"),
+        };
+        EngineError {
+            kind,
+            host: host.map(str::to_owned),
+            message,
+        }
+    }
+
+    pub fn invalid(detail: &str) -> Self {
+        Self::new(Kind::Invalid, None, detail)
+    }
+
+    pub fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        let cat = category(&self.kind);
+        let built: PyResult<Bound<'_, PyAny>> = (|| {
+            let ty: Bound<'_, PyType> = match self.kind {
+                Kind::Invalid => InvalidRequestError::type_object(py),
+                Kind::TooLarge => BodyTooLargeError::type_object(py),
+                Kind::Dns => DnsError::type_object(py),
+                Kind::Connect => ConnectError::type_object(py),
+                Kind::Timeout => timeout_type(py)?.clone(),
+                Kind::Transport => TransportError::type_object(py),
+                Kind::Closed => HyperlyError::type_object(py),
+            };
+            let e = ty.call1((&self.message,))?;
+            e.setattr("category", cat)?;
+            e.setattr("host", self.host.as_deref())?;
+            e.setattr("message", &self.message)?;
+            Ok(e)
+        })();
+        match built {
+            Ok(e) => PyErr::from_value(e),
+            Err(e) => e,
+        }
+    }
+}
+
+fn category(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Invalid => "invalid_request",
+        Kind::TooLarge => "body_too_large",
+        Kind::Dns => "dns",
+        Kind::Connect => "connect",
+        Kind::Timeout => "timeout",
+        Kind::Transport => "transport",
+        Kind::Closed => "closed",
+    }
+}
+
+/// Order matters: a connect timeout is both `is_timeout` and `is_connect`.
+pub fn map_reqwest_error(e: &reqwest::Error, host: &str) -> EngineError {
+    let (kind, detail) = if e.is_timeout() {
+        (Kind::Timeout, "request timed out")
+    } else if e.is_dns() {
+        (Kind::Dns, "name resolution failed")
+    } else if e.is_connect() {
+        (Kind::Connect, "connection failed")
+    } else {
+        (Kind::Transport, "request failed")
+    };
+    EngineError::new(kind, Some(host), detail)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add("HyperlyError", py.get_type::<HyperlyError>())?;
+    m.add("InvalidRequestError", py.get_type::<InvalidRequestError>())?;
+    m.add("BodyTooLargeError", py.get_type::<BodyTooLargeError>())?;
+    m.add("TransportError", py.get_type::<TransportError>())?;
+    m.add("DnsError", py.get_type::<DnsError>())?;
+    m.add("ConnectError", py.get_type::<ConnectError>())?;
+    m.add("TimeoutError", timeout_type(py)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitise_keeps_host_only() {
+        let e = EngineError::new(Kind::Dns, Some("example.test"), "name resolution failed");
+        assert!(e.message.contains("example.test") && e.message.contains("dns"));
+        assert!(!e.message.contains("secret") && !e.message.contains('?'));
+    }
+
+    #[test]
+    fn map_connect_refused() {
+        let rt = crate::runtime::runtime();
+        let client = reqwest::Client::new();
+        let err = rt
+            .block_on(client.get("http://127.0.0.1:1/").send())
+            .unwrap_err();
+        assert_eq!(map_reqwest_error(&err, "127.0.0.1").kind, Kind::Connect);
+    }
+}

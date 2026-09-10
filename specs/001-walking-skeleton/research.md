@@ -81,10 +81,25 @@ From the AWS-LC-rs requirements pages (non-FIPS, which is what reqwest uses):
 - Decision: one entry point, `python scripts/pipeline.py [--platform-only]`, using only the standard library plus `uv`/`pip` and `maturin`: lint (ruff, rustfmt, clippy), type-check (mypy, stubs), `cargo deny` advisories, build wheel, install it in a fresh virtual environment, run pytest against the installed wheel. GitHub Actions runs the same script per matrix entry. Cached Rust builds (`Swatinem/rust-cache`) target the 15-minute-per-platform budget (SC-006).
 - Not verified: current GitHub-hosted runner labels for macOS x86_64 and Windows arm64 in December 2026; confirm when writing the workflow.
 
+## 2b. Spike results (implementation, 2026-12-10, Linux x86_64)
+
+### Spike A result (D-3)
+`pyo3` feature `abi3-py313` plus `maturin build --release -i <interpreter>` produced:
+`hyperly-0.1.0-cp313-abi3-manylinux_2_38_x86_64.whl` (python3.13), `hyperly-0.1.0-cp314-cp314t-manylinux_2_38_x86_64.whl` (python3.14t) and `hyperly-0.1.0-cp315-cp315t-manylinux_2_38_x86_64.whl` (python3.15t). maturin warns "abi3 does not yet support CPython 3.14t/3.15t" and falls back to version-specific wheels, so **abi3t is not emitted yet**; the `cp315t` fallback is what ships. The abi3 wheel is refused on free-threaded interpreters (uv reports "requires a GIL-enabled interpreter"). The whole suite passed on 3.13, 3.14, 3.15 (abi3 wheel) and 3.14t, 3.15t (own wheels), and the GIL stayed disabled after import on both free-threaded builds.
+
+### Spike B result (D-6, R-1)
+Approach: a CI-independent test CA. `trustme` issues a certificate for 127.0.0.1; the test runs a child interpreter with `SSL_CERT_FILE=<ca.pem>`, and the platform verifier trusts it on Linux. Command: `pytest tests/integration/test_https_trusted.py` (passes). Linux only; skipped on macOS and Windows, where a CA would have to be installed into the OS store.
+
+### Other findings
+- `X25519MLKEM768` is offered by rustls's default aws-lc provider (`cargo test pq_hybrid_enabled` passes); no constitution deviation. `rustls 0.23.48` is a single version in the tree.
+- US6 (T071): the heartbeat (1 s delay), 32 MiB-body, cancel, GIL-release and in-loop tests all passed first time; no blocking fix was needed.
+- Only Linux x86_64 was built or run. Spike C, the macOS aws-lc check and runner labels are not done.
+
 ## 3. Open items carried forward
-1. R-1 positive-HTTPS test approach (D-6).
-2. maturin dual abi3 / abi3t emission (D-3).
-3. macOS aws-lc toolchain (D-7).
-4. Runner labels (D-14).
+1. R-1 positive-HTTPS test approach (D-6): **resolved**, Spike B above (Linux only).
+2. maturin dual abi3 / abi3t emission (D-3): **resolved**, abi3-py313 + cp314t + cp315t; abi3t not emitted by maturin/PyO3 yet. Revisit when it is.
+3. macOS aws-lc toolchain (D-7): **open**, unbuilt; first CI run decides.
+4. Runner labels (D-14): **provisional**, `macos-15-intel`, `macos-latest`, `windows-11-arm`, `ubuntu-24.04-arm` written into `ci.yml` from memory and not confirmed against GitHub.
+5. Spike C (Windows/macOS aws-lc builds): **open**, needs a CI run.
 
 Sources: crates.io API (reqwest 0.13.5, pyo3 0.30.1, pyo3-async-runtimes 0.30.0); PyO3 CHANGELOG (0.28.0, 0.29.0); maturin Changelog 1.16.0; reqwest CHANGELOG and `client.rs`; pyo3-async-runtimes `generic.rs` and CHANGELOG; https://devguide.python.org/versions/; https://peps.python.org/pep-0803/; https://aws.github.io/aws-lc-rs/ (Linux, Windows, platform-support pages).
