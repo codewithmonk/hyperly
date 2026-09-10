@@ -48,6 +48,9 @@ def base_url(value: object) -> str | None:
 
 CREDENTIAL_HEADERS: Final = frozenset({"authorization", "cookie", "proxy-authorization"})
 LIST_STYLES: Final = ("repeat", "brackets", "indices")
+RESPONSE_TYPES: Final = ("json", "text", "bytes")
+DEFAULT_MAX_BODY_SIZE: Final = 64 * 1024 * 1024
+_U64_MAX: Final = 2**64 - 1
 
 type HeaderItems = list[tuple[str, bytes | None]]  # None: remove the client's header
 
@@ -96,6 +99,22 @@ def list_style(value: object) -> str:
     return str(value)
 
 
+def response_type(value: object) -> str:
+    if value not in RESPONSE_TYPES:
+        raise invalid("response_type must be 'json', 'text' or 'bytes'")
+    return str(value)
+
+
+def max_body_size(value: object) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise invalid("max_body_size must be an integer or None")
+    if not 0 <= value <= _U64_MAX:
+        raise invalid("max_body_size must be between 0 and 2**64 - 1")
+    return value
+
+
 def sensitive_headers(value: object) -> frozenset[str]:
     if isinstance(value, str) or not isinstance(value, Iterable):
         raise invalid("sensitive_headers must be a collection of header names")
@@ -114,10 +133,18 @@ class Settings:
     params: Mapping[str, object] = field(default_factory=dict)
     list_style: str = "repeat"
     sensitive: frozenset[str] = CREDENTIAL_HEADERS
+    response_type: str = "json"
+    max_body_size: int | None = DEFAULT_MAX_BODY_SIZE
 
 
 def settings(
-    base: object, headers: object, params: object, style: object, sensitive: object
+    base: object,
+    headers: object,
+    params: object,
+    style: object,
+    sensitive: object,
+    kind: object,
+    limit: object,
 ) -> Settings:
     if params is not None and not isinstance(params, Mapping):
         raise invalid("params must be a mapping")
@@ -127,4 +154,6 @@ def settings(
         params=copy.deepcopy(dict(params or {})),
         list_style=list_style(style),
         sensitive=CREDENTIAL_HEADERS | sensitive_headers(sensitive),
+        response_type=response_type(kind),
+        max_body_size=max_body_size(limit),
     )

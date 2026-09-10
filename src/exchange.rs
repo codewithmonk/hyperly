@@ -1,5 +1,5 @@
-use crate::error::{map_reqwest_error, EngineError, Kind};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
+use crate::error::{map_body_error, map_reqwest_error, EngineError, Kind};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION};
 use reqwest::{Method, Url};
 use std::time::Duration;
 
@@ -14,13 +14,40 @@ pub struct SendSpec {
     pub timeout: Option<f64>,
 }
 
-pub fn build_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .pool_max_idle_per_host(16)
-        .pool_idle_timeout(Duration::from_secs(30))
-        .build()
+/// `decoding` asks for compressed responses and decompresses them. The other client returns the
+/// body and headers as sent: for HEAD and for callers who set their own Accept-Encoding.
+#[derive(Clone)]
+pub struct Clients {
+    decoding: reqwest::Client,
+    raw: reqwest::Client,
+}
+
+pub fn build_clients() -> Result<Clients, reqwest::Error> {
+    let builder = || {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .pool_max_idle_per_host(16)
+            .pool_idle_timeout(Duration::from_secs(30))
+    };
+    Ok(Clients {
+        decoding: builder().build()?,
+        raw: builder()
+            .no_gzip()
+            .no_brotli()
+            .no_zstd()
+            .no_deflate()
+            .build()?,
+    })
+}
+
+/// What was sent and the response head that came back.
+#[derive(Debug)]
+pub struct Sent {
+    pub response: reqwest::Response,
+    pub host: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
 }
 
 /// Absolute http(s) URL with a host; raised before any network activity.
@@ -56,10 +83,7 @@ fn header_map(headers: &[(String, Vec<u8>)]) -> Result<HeaderMap, EngineError> {
 }
 
 /// One request, one response head; the body is left unread.
-pub async fn send(
-    client: &reqwest::Client,
-    spec: SendSpec,
-) -> Result<(reqwest::Response, String), EngineError> {
+pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError> {
     let (url, host) = parse_url(&spec.url)?;
     let method = Method::from_bytes(spec.method.as_bytes())
         .map_err(|_| EngineError::invalid("invalid method"))?;
@@ -71,6 +95,14 @@ pub async fn send(
     if !url.username().is_empty() || url.password().is_some() {
         scoped.remove(AUTHORIZATION); // credentials in the URL are the more specific ones
     }
+    let as_sent = method == Method::HEAD
+        || headers.contains_key(ACCEPT_ENCODING)
+        || scoped.contains_key(ACCEPT_ENCODING);
+    let client = if as_sent {
+        &clients.raw
+    } else {
+        &clients.decoding
+    };
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
     let mut request = client.request(method, url).headers(scoped).headers(headers);
     if let Some(body) = spec.body {
@@ -81,15 +113,42 @@ pub async fn send(
             .map_err(|_| EngineError::invalid("timeout out of range"))?;
         request = request.timeout(timeout);
     }
-    let response = request
-        .send()
+    let request = request.build().map_err(|e| map_reqwest_error(&e, &host))?;
+    let method = request.method().to_string();
+    let headers = pairs(request.headers());
+    let response = client
+        .execute(request)
         .await
         .map_err(|e| map_reqwest_error(&e, &host))?;
-    Ok((response, host))
+    Ok(Sent {
+        response,
+        host,
+        method,
+        headers,
+    })
 }
 
-pub fn latin1(b: &[u8]) -> String {
+fn latin1(b: &[u8]) -> String {
     b.iter().map(|&c| c as char).collect()
+}
+
+pub fn pairs(headers: &HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), latin1(v.as_bytes())))
+        .collect()
+}
+
+/// The server's reason phrase when it differs from the standard one.
+pub fn reason(response: &reqwest::Response) -> String {
+    match response.extensions().get::<hyper::ext::ReasonPhrase>() {
+        Some(custom) => latin1(custom.as_bytes()),
+        None => response
+            .status()
+            .canonical_reason()
+            .unwrap_or("")
+            .to_owned(),
+    }
 }
 
 pub async fn read_all(
@@ -106,7 +165,7 @@ pub async fn read_all(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|e| map_reqwest_error(&e, host))?
+        .map_err(|e| map_body_error(&e, host))?
     {
         if (body.len() + chunk.len()) as u64 > max {
             return Err(too_large());
@@ -134,8 +193,8 @@ mod tests {
     }
 
     #[test]
-    fn build_client_succeeds() {
-        build_client().unwrap();
+    fn build_clients_succeeds() {
+        build_clients().unwrap();
     }
 
     #[test]
@@ -164,7 +223,7 @@ mod tests {
 
     #[test]
     fn bad_method_or_header_is_refused_before_io() {
-        let client = build_client().unwrap();
+        let clients = build_clients().unwrap();
         for bad in [
             spec("", ("x", b"1")),
             spec("GE T", ("x", b"1")),
@@ -172,7 +231,7 @@ mod tests {
             spec("GET", ("x", b"secret\r\nInjected: 1")),
         ] {
             // Port 1 is closed: reaching the network would give a Connect error instead.
-            let e = runtime().block_on(send(&client, bad)).unwrap_err();
+            let e = runtime().block_on(send(&clients, bad)).unwrap_err();
             assert_eq!(e.kind, Kind::Invalid);
             assert!(!e.message.contains("secret"));
         }
