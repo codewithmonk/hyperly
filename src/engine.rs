@@ -1,9 +1,13 @@
 use crate::error::{EngineError, Kind};
-use crate::exchange::{build_clients, pairs, read_all, reason, send, Clients, SendSpec, Sent};
+use crate::exchange::{
+    build_clients, pairs, read_all, reason, send, Clients, Limits, SendSpec, Sent,
+};
 use crate::runtime::{runtime, same_process};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::sync::Mutex;
+use std::time::Duration;
+use tokio::time::Instant;
 
 type Headers = Vec<(String, Vec<u8>)>;
 
@@ -29,6 +33,8 @@ pub struct ResponseHandle {
     sent_headers: Vec<(String, String)>,
     host: String,
     bodiless: bool,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
     response: Mutex<Option<reqwest::Response>>,
 }
 
@@ -46,6 +52,8 @@ impl ResponseHandle {
             sent_headers: sent.headers,
             host: sent.host,
             bodiless,
+            receive: sent.receive,
+            deadline: sent.deadline,
             response: Mutex::new(Some(sent.response)),
         }
     }
@@ -69,12 +77,12 @@ impl ResponseHandle {
         max_size: Option<u64>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let response = self.take().map_err(|e| e.into_pyerr(py))?;
-        let bodiless = self.bodiless;
+        let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
         let body = py.detach(|| {
             if bodiless {
                 return Ok(Vec::new());
             }
-            runtime().block_on(read_all(response, &self.host, max_size))
+            runtime().block_on(read_all(response, &self.host, max_size, receive, deadline))
         });
         body.map(|b| PyBytes::new(py, &b))
             .map_err(|e| e.into_pyerr(py))
@@ -87,12 +95,12 @@ impl ResponseHandle {
     ) -> PyResult<Bound<'py, PyAny>> {
         let response = self.take().map_err(|e| e.into_pyerr(py))?;
         let host = self.host.clone();
-        let bodiless = self.bodiless;
+        let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let body = if bodiless {
                 Ok(Vec::new())
             } else {
-                read_all(response, &host, max_size).await
+                read_all(response, &host, max_size, receive, deadline).await
             };
             Python::attach(|py| {
                 body.map(|b| PyBytes::new(py, &b).unbind())
@@ -147,7 +155,7 @@ impl Engine {
         scoped_headers: Headers,
         scope_url: Option<String>,
         body: Option<Vec<u8>>,
-        timeout: Option<f64>,
+        limits: Limits,
     ) -> PyResult<ResponseHandle> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -157,7 +165,7 @@ impl Engine {
             scoped_headers,
             scope_url,
             body,
-            timeout,
+            limits,
         };
         py.detach(|| runtime().block_on(send(&clients, spec)))
             .map(ResponseHandle::new)
@@ -173,7 +181,7 @@ impl Engine {
         scoped_headers: Headers,
         scope_url: Option<String>,
         body: Option<Vec<u8>>,
-        timeout: Option<f64>,
+        limits: Limits,
     ) -> PyResult<Bound<'py, PyAny>> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -183,7 +191,7 @@ impl Engine {
             scoped_headers,
             scope_url,
             body,
-            timeout,
+            limits,
         };
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             send(&clients, spec)

@@ -9,12 +9,13 @@ Reference: Dio. Status values: `done`, `partial`, `none`.
 | Request bodies | `content=`, `text=`, `json=`, `data=` | partial | done | `tests/integration/test_bodies.py` | four arguments instead of one `data` object; no multipart |
 | Default and per-request headers | `headers=` | done | done | `tests/unit/test_merge.py`, `tests/integration/test_headers_wire.py` | client credential headers stay on the base URL's origin |
 | Query parameters | `params=`, `list_style=` | done | done | `tests/unit/test_query.py` | three list styles, no custom encoder yet; spaces become `+` |
-| Base options | `Client(...)` keyword arguments | partial | done | `tests/unit/test_merge.py` | timeouts, redirects, status rule and pool settings still to come |
+| Base options | `Client(...)` keyword arguments | partial | done | `tests/unit/test_merge.py` | redirects and pool settings still to come |
+| Timeouts | `timeout=`, `connect_timeout=`, `send_timeout=`, `receive_timeout=` | done | done | `tests/integration/test_timeouts.py` | adds a total deadline; the send limit cannot see buffered data |
 | Response object | `Response`, `Request` | partial | done | `tests/integration/test_response.py`, `test_a11_empty_bodies.py` | `history` still to come; no `extra` or cookies |
 | Response types | `response_type=` json, text, bytes | partial | done | `test_response.py` | no stream type yet; a bad JSON body fails when read, not at request time |
 | Compression | automatic gzip, deflate, br, zstd | done | done | `test_compression.py` | limit applies to decompressed bytes |
 | Headers | `Headers` (case-insensitive, multi-value) | done | done | `tests/unit/test_headers.py` | values decoded as latin-1; HTTP/2 does not preserve name casing |
 | Status validation | `validate_status=`, `raise_for_status()` | done | done | `tests/integration/test_status.py` | **Deliberate difference from Dio:** every status returns a `Response` unless a rule says otherwise |
 | `receiveDataWhenStatusError` | `receive_error_body=` | done | done | `test_status.py` | default on, within the body limit |
-| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | no timeout-phase, redirect, stream or cancel classes yet |
+| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | no redirect, stream or cancel classes yet |
 | Body-size bound | `max_body_size` | done | done | `test_body_limit.py`, `test_memory_bound.py` | Dio has no built-in cap; default is 64 MiB |

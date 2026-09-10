@@ -118,3 +118,10 @@ Telling errors apart: a decoder failure is an `io::Error` with no `hyper::Error`
 | Linux arm64 glibc and musl, macOS x86_64 and arm64, Windows x86_64 and arm64 | **not checked**; needs a CI run the owner approves |
 
 The four features add 16 crates, `zstd-sys` (C) among them; `cargo deny check` passes.
+
+### Spike S1 result (pass; Linux, HTTPS with ALPN h2)
+- Five concurrent requests to a server with a 500 ms handshake: the connector hook ran **five** times, so each request's connect limit applies. (hyper-util only makes requests wait on one connecting socket with HTTP/2 prior knowledge, which Hyperly does not use.)
+- Server never reading a 32 MiB body: pulling stopped after 1.1 MB (HTTP/2 flow control), so the send watchdog works.
+- Handshake that never completes, 300 ms limit: connect error after 330 ms.
+- Remaining edge, from reading hyper-util: a request whose extra HTTP/2 connection is discarded then waits for the first one outside the connect limit; the receive limit and deadline still apply. No change to the tasks.
+

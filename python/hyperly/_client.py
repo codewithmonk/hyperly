@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import time
 from collections.abc import Collection, Mapping
 from datetime import timedelta
@@ -10,25 +9,20 @@ from urllib.parse import urlsplit, urlunsplit
 
 from hyperly import _config, _native
 from hyperly._build import HeaderInput, add_query, build_url, encode_body
-from hyperly._config import UNSET, Settings, StatusRule, invalid
+from hyperly._config import DEFAULT_TIMEOUT, UNSET, Settings, StatusRule, Unset, invalid
 from hyperly._models import Headers, Request, Response, status_error
 
-DEFAULT_TIMEOUT = 30.0
+_TIMEOUTS = ("timeout", "connect_timeout", "send_timeout", "receive_timeout")
 
 
-MAX_TIMEOUT = 365 * 24 * 3600.0  # one year; larger values are almost certainly mistakes
-
-
-def _timeout(timeout: float) -> float:
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-        raise invalid("timeout must be a number")
-    try:
-        finite = math.isfinite(timeout)  # OverflowError for an int too large for a float
-    except OverflowError:
-        finite = False
-    if not finite or not 0 < timeout <= MAX_TIMEOUT:
-        raise invalid(f"timeout must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
-    return float(timeout)
+def _limits(settings: Settings, options: RequestOptions) -> _Limits:
+    """(total, connect, send, receive): request, then client, then the default."""
+    resolved: list[float | None] = []
+    for name, default in zip(_TIMEOUTS, (DEFAULT_TIMEOUT, None, None, None), strict=True):
+        value = _config.timeout(options.get(name, getattr(settings, name)), name)
+        resolved.append(default if value is UNSET else value)
+    total, connect, send, receive = resolved
+    return total, connect, send, receive
 
 
 class RequestOptions(TypedDict, total=False):
@@ -40,7 +34,10 @@ class RequestOptions(TypedDict, total=False):
     text: str | None
     json: object
     data: Mapping[str, object] | None
-    timeout: float
+    timeout: float | None
+    connect_timeout: float | None
+    send_timeout: float | None
+    receive_timeout: float | None
     max_body_size: int | None
     response_type: str
     validate_status: StatusRule | None
@@ -48,7 +45,8 @@ class RequestOptions(TypedDict, total=False):
 
 
 type _Headers = list[tuple[str, bytes]]
-type _Send = tuple[str, str, _Headers, _Headers, str | None, bytes | None, float]
+type _Limits = tuple[float | None, float | None, float | None, float | None]
+type _Send = tuple[str, str, _Headers, _Headers, str | None, bytes | None, _Limits]
 
 
 class _Call(NamedTuple):
@@ -68,7 +66,7 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
         raise invalid("method must be a str")
     style = _config.list_style(options.get("list_style", settings.list_style))
     full = add_query(build_url(settings.base_url, url), settings.params, options.get("params"), style)
-    timeout = _timeout(options.get("timeout", DEFAULT_TIMEOUT))
+    limits = _limits(settings, options)
     limit = _config.max_body_size(options.get("max_body_size", settings.max_body_size))
     kind = _config.response_type(options.get("response_type", settings.response_type))
     body, content_type = encode_body(
@@ -82,7 +80,7 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
         headers.append(("content-type", content_type.encode()))
     rule = _config.validate_status(options.get("validate_status", settings.validate_status))
     error_body = _config.receive_error_body(options.get("receive_error_body", settings.receive_error_body))
-    send = (method, full, headers, scoped, settings.base_url, body, timeout)
+    send = (method, full, headers, scoped, settings.base_url, body, limits)
     return _Call(send, limit, kind, rule, error_body)
 
 
@@ -138,10 +136,14 @@ class Client:
         max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
         validate_status: StatusRule | None = None,
         receive_error_body: bool = True,
+        timeout: float | None | Unset = UNSET,
+        connect_timeout: float | None | Unset = UNSET,
+        send_timeout: float | None | Unset = UNSET,
+        receive_timeout: float | None | Unset = UNSET,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
-            validate_status, receive_error_body,
+            validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
         )
         self._engine = _native.Engine()
 
@@ -222,10 +224,14 @@ class AsyncClient:
         max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
         validate_status: StatusRule | None = None,
         receive_error_body: bool = True,
+        timeout: float | None | Unset = UNSET,
+        connect_timeout: float | None | Unset = UNSET,
+        send_timeout: float | None | Unset = UNSET,
+        receive_timeout: float | None | Unset = UNSET,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
-            validate_status, receive_error_body,
+            validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
         )
         self._engine = _native.Engine()
 

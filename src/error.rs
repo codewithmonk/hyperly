@@ -1,3 +1,4 @@
+use crate::connect::ConnectTimedOut;
 use pyo3::exceptions::{PyException, PyTimeoutError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -16,6 +17,31 @@ create_exception!(hyperly, TlsError, ConnectError);
 create_exception!(hyperly, StatusError, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+/// The four limits, as subclasses of `TimeoutError`.
+const LIMITS: [&str; 4] = [
+    "ConnectTimeout",
+    "SendTimeout",
+    "ReceiveTimeout",
+    "DeadlineExceeded",
+];
+static LIMIT_TYPES: PyOnceLock<Vec<Py<PyType>>> = PyOnceLock::new();
+
+fn limit_type(py: Python<'_>, index: usize) -> PyResult<&Bound<'_, PyType>> {
+    let types = LIMIT_TYPES.get_or_try_init(py, || -> PyResult<Vec<Py<PyType>>> {
+        LIMITS
+            .iter()
+            .map(|name| {
+                let bases = PyTuple::new(py, [timeout_type(py)?])?;
+                let ns = PyDict::new(py);
+                ns.set_item("__module__", "hyperly")?;
+                let t = PyType::type_object(py).call1((*name, bases, ns))?;
+                Ok(t.cast_into::<PyType>()?.unbind())
+            })
+            .collect()
+    })?;
+    Ok(types[index].bind(py))
+}
 
 /// `hyperly.TimeoutError`: a `TransportError` that is also the builtin `TimeoutError`.
 fn timeout_type(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
@@ -44,6 +70,10 @@ pub enum Kind {
     Connect,
     Tls,
     Timeout,
+    ConnectTimeout,
+    SendTimeout,
+    ReceiveTimeout,
+    Deadline,
     Transport,
     Decoding,
     Closed,
@@ -86,6 +116,10 @@ impl EngineError {
                 Kind::Connect => ConnectError::type_object(py),
                 Kind::Tls => TlsError::type_object(py),
                 Kind::Timeout => timeout_type(py)?.clone(),
+                Kind::ConnectTimeout => limit_type(py, 0)?.clone(),
+                Kind::SendTimeout => limit_type(py, 1)?.clone(),
+                Kind::ReceiveTimeout => limit_type(py, 2)?.clone(),
+                Kind::Deadline => limit_type(py, 3)?.clone(),
                 Kind::Transport => TransportError::type_object(py),
                 Kind::Decoding => DecodingError::type_object(py),
                 Kind::Closed => HyperlyError::type_object(py),
@@ -110,7 +144,11 @@ fn category(kind: &Kind) -> &'static str {
         Kind::Dns => "dns",
         Kind::Connect => "connect",
         Kind::Tls => "tls",
-        Kind::Timeout => "timeout",
+        Kind::Timeout
+        | Kind::ConnectTimeout
+        | Kind::SendTimeout
+        | Kind::ReceiveTimeout
+        | Kind::Deadline => "timeout",
         Kind::Transport => "transport",
         Kind::Decoding => "decoding",
         Kind::Closed => "closed",
@@ -145,9 +183,15 @@ fn is_tls(e: &(dyn std::error::Error + 'static)) -> bool {
     }
 }
 
+fn is_connect_limit(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<ConnectTimedOut>().is_some() || e.source().is_some_and(is_connect_limit)
+}
+
 /// Order matters: a connect timeout is both `is_timeout` and `is_connect`.
 pub fn map_reqwest_error(e: &reqwest::Error, host: &str) -> EngineError {
-    let (kind, detail) = if e.is_timeout() {
+    let (kind, detail) = if is_connect_limit(e) {
+        (Kind::ConnectTimeout, "connect timed out")
+    } else if e.is_timeout() {
         (Kind::Timeout, "request timed out")
     } else if e.is_dns() {
         (Kind::Dns, "name resolution failed")
@@ -178,6 +222,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     base.setattr("request", py.None())?;
     base.setattr("response", py.None())?;
     m.add("TimeoutError", timeout_type(py)?)?;
+    for (index, name) in LIMITS.iter().enumerate() {
+        m.add(*name, limit_type(py, index)?)?;
+    }
     Ok(())
 }
 

@@ -114,9 +114,29 @@ HyperlyError
     ├── ConnectError
     │   └── TlsError           certificate or handshake failure
     └── TimeoutError           also the builtin TimeoutError
+        ├── ConnectTimeout
+        ├── SendTimeout
+        ├── ReceiveTimeout
+        └── DeadlineExceeded
 ```
 
 Every error has `category`, `host`, `message`, `request` and `response` (`None` where there is none). Messages and `repr` never contain credentials, query values or header values; the attached `request` and `response` objects do hold headers and URL, for you to read deliberately.
+
+## Timeouts
+Four limits, in seconds, on the client or per request. Setting one leaves the others as they are; `None` turns one off.
+
+| Setting | Starts | Stops | Measures | Error | Default |
+|---|---|---|---|---|---|
+| `connect_timeout` | a new connection is needed | connected, TLS done | elapsed time | `ConnectTimeout` | off |
+| `send_timeout` | the connection starts taking the body | the last of the body is handed over, or a response arrives | time without progress | `SendTimeout` | off |
+| `receive_timeout` | the request is handed over | the body is complete | time without progress | `ReceiveTimeout` | off |
+| `timeout` (total) | the call | the body is complete | elapsed time | `DeadlineExceeded` | 30 s |
+
+All four errors are subclasses of `hyperly.TimeoutError` (and the builtin `TimeoutError`).
+
+- **Send limit blind spot:** only data handed to the HTTP stack is visible. A few MB sit in library and system buffers, so a server that stops reading a body smaller than that is reported by `receive_timeout` or the total deadline, not `SendTimeout`. A request without a body has no send phase.
+- A reused connection has no connect phase.
+- The limits are checked about every 50 ms.
 
 ```python
 import hyperly
