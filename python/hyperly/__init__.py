@@ -1,10 +1,11 @@
 from importlib.metadata import version
 
 from hyperly._client import AsyncClient, Client
-from hyperly._models import Headers, Response
+from hyperly._models import Headers, Request, Response
 from hyperly._native import (
     BodyTooLargeError,
     ConnectError,
+    DecodingError,
     DnsError,
     EncodingError,
     HyperlyError,
@@ -20,11 +21,13 @@ __all__ = [
     "BodyTooLargeError",
     "Client",
     "ConnectError",
+    "DecodingError",
     "DnsError",
     "EncodingError",
     "Headers",
     "HyperlyError",
     "InvalidRequestError",
+    "Request",
     "Response",
     "TimeoutError",
     "TransportError",

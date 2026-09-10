@@ -1,5 +1,5 @@
 use crate::error::{EngineError, Kind};
-use crate::exchange::{build_client, latin1, read_all, send, SendSpec};
+use crate::exchange::{build_clients, pairs, read_all, reason, send, Clients, SendSpec, Sent};
 use crate::runtime::{runtime, same_process};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -9,7 +9,7 @@ type Headers = Vec<(String, Vec<u8>)>;
 
 #[pyclass(frozen)]
 pub struct Engine {
-    client: Mutex<Option<reqwest::Client>>,
+    clients: Mutex<Option<Clients>>,
 }
 
 /// A received response head; the body stays on the wire until read or closed.
@@ -21,22 +21,32 @@ pub struct ResponseHandle {
     headers: Vec<(String, String)>,
     #[pyo3(get)]
     url: String,
+    #[pyo3(get)]
+    reason: String,
+    #[pyo3(get)]
+    method: String,
+    #[pyo3(get)]
+    sent_headers: Vec<(String, String)>,
     host: String,
+    bodiless: bool,
     response: Mutex<Option<reqwest::Response>>,
 }
 
 impl ResponseHandle {
-    fn new(response: reqwest::Response, host: String) -> Self {
+    fn new(sent: Sent) -> Self {
+        let status = sent.response.status().as_u16();
+        // These never have a body: reading would only trip the decompressor over nothing.
+        let bodiless = sent.method == "HEAD" || matches!(status, 204 | 205 | 304);
         ResponseHandle {
-            status: response.status().as_u16(),
-            headers: response
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.as_str().to_owned(), latin1(v.as_bytes())))
-                .collect(),
-            url: response.url().to_string(),
-            host,
-            response: Mutex::new(Some(response)),
+            status,
+            headers: pairs(sent.response.headers()),
+            url: sent.response.url().to_string(),
+            reason: reason(&sent.response),
+            method: sent.method,
+            sent_headers: sent.headers,
+            host: sent.host,
+            bodiless,
+            response: Mutex::new(Some(sent.response)),
         }
     }
 
@@ -59,7 +69,13 @@ impl ResponseHandle {
         max_size: Option<u64>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let response = self.take().map_err(|e| e.into_pyerr(py))?;
-        let body = py.detach(|| runtime().block_on(read_all(response, &self.host, max_size)));
+        let bodiless = self.bodiless;
+        let body = py.detach(|| {
+            if bodiless {
+                return Ok(Vec::new());
+            }
+            runtime().block_on(read_all(response, &self.host, max_size))
+        });
         body.map(|b| PyBytes::new(py, &b))
             .map_err(|e| e.into_pyerr(py))
     }
@@ -71,8 +87,13 @@ impl ResponseHandle {
     ) -> PyResult<Bound<'py, PyAny>> {
         let response = self.take().map_err(|e| e.into_pyerr(py))?;
         let host = self.host.clone();
+        let bodiless = self.bodiless;
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let body = read_all(response, &host, max_size).await;
+            let body = if bodiless {
+                Ok(Vec::new())
+            } else {
+                read_all(response, &host, max_size).await
+            };
             Python::attach(|py| {
                 body.map(|b| PyBytes::new(py, &b).unbind())
                     .map_err(|e| e.into_pyerr(py))
@@ -86,7 +107,7 @@ impl ResponseHandle {
 }
 
 impl Engine {
-    fn client(&self) -> Result<reqwest::Client, EngineError> {
+    fn clients(&self) -> Result<Clients, EngineError> {
         if !same_process() {
             return Err(EngineError::new(
                 Kind::Closed,
@@ -94,7 +115,7 @@ impl Engine {
                 "client used after fork",
             ));
         }
-        self.client
+        self.clients
             .lock()
             .unwrap()
             .clone()
@@ -109,11 +130,11 @@ impl Engine {
 
     #[new]
     fn new() -> PyResult<Self> {
-        let c = build_client().map_err(|_| {
+        let c = build_clients().map_err(|_| {
             pyo3::exceptions::PyRuntimeError::new_err("could not build the HTTP client")
         })?;
         Ok(Engine {
-            client: Mutex::new(Some(c)),
+            clients: Mutex::new(Some(c)),
         })
     }
 
@@ -128,7 +149,7 @@ impl Engine {
         body: Option<Vec<u8>>,
         timeout: Option<f64>,
     ) -> PyResult<ResponseHandle> {
-        let client = self.client().map_err(|e| e.into_pyerr(py))?;
+        let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
             method,
             url,
@@ -138,8 +159,8 @@ impl Engine {
             body,
             timeout,
         };
-        py.detach(|| runtime().block_on(send(&client, spec)))
-            .map(|(r, host)| ResponseHandle::new(r, host))
+        py.detach(|| runtime().block_on(send(&clients, spec)))
+            .map(ResponseHandle::new)
             .map_err(|e| e.into_pyerr(py))
     }
 
@@ -154,7 +175,7 @@ impl Engine {
         body: Option<Vec<u8>>,
         timeout: Option<f64>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let client = self.client().map_err(|e| e.into_pyerr(py))?;
+        let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
             method,
             url,
@@ -165,14 +186,14 @@ impl Engine {
             timeout,
         };
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            send(&client, spec)
+            send(&clients, spec)
                 .await
-                .map(|(r, host)| ResponseHandle::new(r, host))
+                .map(ResponseHandle::new)
                 .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
         })
     }
 
     fn close(&self) {
-        self.client.lock().unwrap().take();
+        self.clients.lock().unwrap().take();
     }
 }

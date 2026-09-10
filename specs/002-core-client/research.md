@@ -94,3 +94,27 @@ New classes refine the 001 ones. TLS is found by looking for a `rustls::Error` i
 | S1 | Connector hook and send watchdog over HTTPS with HTTP/2 | Story 5 |
 | S2 | Truncated and corrupt gzip, br, zstd and deflate bodies raise errors, never short bodies | Compression |
 | S3 | `zstd-sys` builds on all CI targets | Compression |
+
+## 6. Spike results (implementation)
+
+### Spike S2 result (reqwest 0.13.5, HTTP/1.1, Linux)
+
+| Encoding | Truncated | Invalid data | One flipped byte | Empty body |
+|---|---|---|---|---|
+| gzip | error | error | error (CRC) | empty, no error |
+| deflate | error | error | error | empty, no error |
+| br | error | error | error | empty, no error |
+| zstd | error | error | **accepted** (frame had no checksum) | empty, no error |
+
+Pass for truncation and invalid data, never a short body. **Limit:** a format without a checksum cannot reveal every damaged byte; zstd showed it. Document under FR-017.
+Telling errors apart: a decoder failure is an `io::Error` with no `hyper::Error` in the chain; a connection cut mid-body has `hyper::Error`. Both report `is_decode()`, so that flag is useless here. Bytes after the end of a stream are ignored (zstd rejects them).
+
+### Spike S3 result (partial)
+
+| Target | Result |
+|---|---|
+| Linux x86_64 glibc | pass (full pipeline, local) |
+| Linux x86_64 musl | pass (full pipeline, `scripts/musl.sh`, local) |
+| Linux arm64 glibc and musl, macOS x86_64 and arm64, Windows x86_64 and arm64 | **not checked**; needs a CI run the owner approves |
+
+The four features add 16 crates, `zstd-sys` (C) among them; `cargo deny check` passes.

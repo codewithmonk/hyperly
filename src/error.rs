@@ -8,6 +8,7 @@ create_exception!(hyperly, HyperlyError, PyException);
 create_exception!(hyperly, InvalidRequestError, HyperlyError);
 create_exception!(hyperly, BodyTooLargeError, HyperlyError);
 create_exception!(hyperly, EncodingError, InvalidRequestError);
+create_exception!(hyperly, DecodingError, HyperlyError);
 create_exception!(hyperly, TransportError, HyperlyError);
 create_exception!(hyperly, DnsError, TransportError);
 create_exception!(hyperly, ConnectError, TransportError);
@@ -41,6 +42,7 @@ pub enum Kind {
     Connect,
     Timeout,
     Transport,
+    Decoding,
     Closed,
 }
 
@@ -81,6 +83,7 @@ impl EngineError {
                 Kind::Connect => ConnectError::type_object(py),
                 Kind::Timeout => timeout_type(py)?.clone(),
                 Kind::Transport => TransportError::type_object(py),
+                Kind::Decoding => DecodingError::type_object(py),
                 Kind::Closed => HyperlyError::type_object(py),
             };
             let e = ty.call1((&self.message,))?;
@@ -104,7 +107,25 @@ fn category(kind: &Kind) -> &'static str {
         Kind::Connect => "connect",
         Kind::Timeout => "timeout",
         Kind::Transport => "transport",
+        Kind::Decoding => "decoding",
         Kind::Closed => "closed",
+    }
+}
+
+/// A body-read failure that did not come from the connection is the decompressor's
+/// (research Spike S2: reqwest flags both as `is_decode`).
+pub fn map_body_error(e: &reqwest::Error, host: &str) -> EngineError {
+    let mut source = std::error::Error::source(e);
+    let (mut io, mut connection) = (false, false);
+    while let Some(cause) = source {
+        io |= cause.downcast_ref::<std::io::Error>().is_some();
+        connection |= cause.downcast_ref::<hyper::Error>().is_some();
+        source = cause.source();
+    }
+    if io && !connection && !e.is_timeout() {
+        EngineError::new(Kind::Decoding, Some(host), "the compressed body is damaged")
+    } else {
+        map_reqwest_error(e, host)
     }
 }
 
@@ -128,6 +149,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("InvalidRequestError", py.get_type::<InvalidRequestError>())?;
     m.add("BodyTooLargeError", py.get_type::<BodyTooLargeError>())?;
     m.add("TransportError", py.get_type::<TransportError>())?;
+    m.add("DecodingError", py.get_type::<DecodingError>())?;
     m.add("DnsError", py.get_type::<DnsError>())?;
     m.add("EncodingError", py.get_type::<EncodingError>())?;
     m.add("ConnectError", py.get_type::<ConnectError>())?;

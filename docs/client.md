@@ -60,6 +60,38 @@ Names and values are percent-encoded; a space becomes `+`.
 ## Credentials and the base URL
 With a `base_url`, client-level `Authorization`, `Cookie`, `Proxy-Authorization` and any `sensitive_headers` go only to that origin (scheme, host and port). Headers set on the request go wherever it goes. **Without a `base_url` there is no home origin, so client-level headers, credentials included, go to every URL you request.** Credentials written in a URL win over a client-level `Authorization`.
 
+## Responses
+
+| Attribute | Value |
+|---|---|
+| `status_code`, `reason_phrase` | status and its text (the server's own phrase if it sends a non-standard one) |
+| `headers` | case-insensitive; `get_all(name)` for repeated headers |
+| `content`, `text`, `json()` | bytes; text decoded with the declared charset (UTF-8 otherwise, bad bytes replaced); decoded JSON |
+| `data` | chosen by `response_type`: `"json"` (default) gives decoded JSON for a JSON content type and text otherwise; `"text"`; `"bytes"` |
+| `url` | final URL, without `user:password@` |
+| `elapsed` | from the call to the end of the body |
+| `request` | `method`, `url`, `headers`, `content` of what was sent |
+| `history` | empty until redirects are followed (a later change) |
+
+Invalid JSON does not fail the request: `DecodingError` is raised only when `json()` or `data` is read. `repr` of a request or response shows no query, user info or header values.
+
+`response_type` and `max_body_size` (64 MiB by default, `None` for no limit) can be set on the client or per request.
+
+### Empty bodies
+204, 205, 304, HEAD and zero-length responses never raise:
+
+| `content` | `text` | `json()` | `data`: json / text / bytes |
+|---|---|---|---|
+| `b""` | `""` | `None` | `None` / `""` / `b""` |
+
+### Compression
+`gzip`, `deflate`, `br` and `zstd` are requested and decompressed automatically; `Content-Encoding` and `Content-Length` are then removed from the headers. The body limit counts **decompressed** bytes. There is no compression-ratio limit.
+
+- To get the body as sent, set `Accept-Encoding` yourself (client or request). HEAD responses always keep their headers as sent. Both use a separate set of connections.
+- Several encodings (`gzip, br`) or an unknown one are passed through undecoded.
+- Truncated or invalid data raises `DecodingError`, never a short body. A format without a checksum cannot reveal every damaged byte (zstd frames without one are accepted).
+- A zstd body can make the decoder reserve a large window (up to 128 MiB).
+
 ```python
 import hyperly
 
