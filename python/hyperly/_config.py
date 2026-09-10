@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import enum
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Final
 from urllib.parse import urlsplit
@@ -115,6 +115,21 @@ def max_body_size(value: object) -> int | None:
     return value
 
 
+type StatusRule = Callable[[int], object]
+
+
+def validate_status(value: object) -> StatusRule | None:
+    if value is not None and not callable(value):
+        raise invalid("validate_status must be callable or None")
+    return value
+
+
+def receive_error_body(value: object) -> bool:
+    if not isinstance(value, bool):
+        raise invalid("receive_error_body must be True or False")
+    return value
+
+
 def sensitive_headers(value: object) -> frozenset[str]:
     if isinstance(value, str) or not isinstance(value, Iterable):
         raise invalid("sensitive_headers must be a collection of header names")
@@ -135,6 +150,8 @@ class Settings:
     sensitive: frozenset[str] = CREDENTIAL_HEADERS
     response_type: str = "json"
     max_body_size: int | None = DEFAULT_MAX_BODY_SIZE
+    validate_status: StatusRule | None = None
+    receive_error_body: bool = True
 
 
 def settings(
@@ -145,6 +162,8 @@ def settings(
     sensitive: object,
     kind: object,
     limit: object,
+    rule: object,
+    error_body: object,
 ) -> Settings:
     if params is not None and not isinstance(params, Mapping):
         raise invalid("params must be a mapping")
@@ -156,4 +175,6 @@ def settings(
         sensitive=CREDENTIAL_HEADERS | sensitive_headers(sensitive),
         response_type=response_type(kind),
         max_body_size=max_body_size(limit),
+        validate_status=validate_status(rule),
+        receive_error_body=receive_error_body(error_body),
     )

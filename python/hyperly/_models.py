@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
 from email.message import Message
 from urllib.parse import urlsplit
@@ -76,6 +76,15 @@ def decoding_error(detail: str, url: str) -> _native.DecodingError:
     return e
 
 
+def status_error(response: Response) -> _native.StatusError:
+    host = urlsplit(response.url).hostname
+    message = f"status error for host {host!r}: {response.status_code}"
+    e = _native.StatusError(message)
+    e.category, e.host, e.message = "status", host, message
+    e.request, e.response = response.request, response
+    return e
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Response:
     status_code: int
@@ -87,6 +96,13 @@ class Response:
     request: Request
     history: tuple[Redirect, ...] = ()
     response_type: str = "json"
+    status_rule: Callable[[int], object] | None = field(default=None, compare=False)
+
+    def raise_for_status(self) -> None:
+        """Raise `StatusError` if the request's status rule, or else 2xx, rejects the status."""
+        ok = self.status_rule(self.status_code) if self.status_rule else 200 <= self.status_code < 300
+        if not ok:
+            raise status_error(self)
 
     def _content_type(self) -> Message:
         message = Message()

@@ -12,6 +12,8 @@ create_exception!(hyperly, DecodingError, HyperlyError);
 create_exception!(hyperly, TransportError, HyperlyError);
 create_exception!(hyperly, DnsError, TransportError);
 create_exception!(hyperly, ConnectError, TransportError);
+create_exception!(hyperly, TlsError, ConnectError);
+create_exception!(hyperly, StatusError, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -40,6 +42,7 @@ pub enum Kind {
     TooLarge,
     Dns,
     Connect,
+    Tls,
     Timeout,
     Transport,
     Decoding,
@@ -81,6 +84,7 @@ impl EngineError {
                 Kind::TooLarge => BodyTooLargeError::type_object(py),
                 Kind::Dns => DnsError::type_object(py),
                 Kind::Connect => ConnectError::type_object(py),
+                Kind::Tls => TlsError::type_object(py),
                 Kind::Timeout => timeout_type(py)?.clone(),
                 Kind::Transport => TransportError::type_object(py),
                 Kind::Decoding => DecodingError::type_object(py),
@@ -105,6 +109,7 @@ fn category(kind: &Kind) -> &'static str {
         Kind::TooLarge => "body_too_large",
         Kind::Dns => "dns",
         Kind::Connect => "connect",
+        Kind::Tls => "tls",
         Kind::Timeout => "timeout",
         Kind::Transport => "transport",
         Kind::Decoding => "decoding",
@@ -129,12 +134,25 @@ pub fn map_body_error(e: &reqwest::Error, host: &str) -> EngineError {
     }
 }
 
+/// rustls errors arrive wrapped in `io::Error`s, whose `source()` skips the wrapped value.
+fn is_tls(e: &(dyn std::error::Error + 'static)) -> bool {
+    if e.downcast_ref::<rustls::Error>().is_some() {
+        return true;
+    }
+    match e.downcast_ref::<std::io::Error>() {
+        Some(io) => io.get_ref().is_some_and(|inner| is_tls(inner)),
+        None => e.source().is_some_and(is_tls),
+    }
+}
+
 /// Order matters: a connect timeout is both `is_timeout` and `is_connect`.
 pub fn map_reqwest_error(e: &reqwest::Error, host: &str) -> EngineError {
     let (kind, detail) = if e.is_timeout() {
         (Kind::Timeout, "request timed out")
     } else if e.is_dns() {
         (Kind::Dns, "name resolution failed")
+    } else if is_tls(e) {
+        (Kind::Tls, "TLS failed")
     } else if e.is_connect() {
         (Kind::Connect, "connection failed")
     } else {
@@ -153,6 +171,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DnsError", py.get_type::<DnsError>())?;
     m.add("EncodingError", py.get_type::<EncodingError>())?;
     m.add("ConnectError", py.get_type::<ConnectError>())?;
+    m.add("TlsError", py.get_type::<TlsError>())?;
+    m.add("StatusError", py.get_type::<StatusError>())?;
+    // Defaults for every error; the client fills them in where a request or response exists.
+    let base = py.get_type::<HyperlyError>();
+    base.setattr("request", py.None())?;
+    base.setattr("response", py.None())?;
     m.add("TimeoutError", timeout_type(py)?)?;
     Ok(())
 }

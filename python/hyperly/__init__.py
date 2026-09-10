@@ -10,7 +10,9 @@ from hyperly._native import (
     EncodingError,
     HyperlyError,
     InvalidRequestError,
+    StatusError,
     TimeoutError,
+    TlsError,
     TransportError,
 )
 
@@ -29,7 +31,9 @@ __all__ = [
     "InvalidRequestError",
     "Request",
     "Response",
+    "StatusError",
     "TimeoutError",
+    "TlsError",
     "TransportError",
     "__version__",
 ]

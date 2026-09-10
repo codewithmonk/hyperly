@@ -5,12 +5,13 @@ import time
 from collections.abc import Collection, Mapping
 from datetime import timedelta
 from types import TracebackType
-from typing import Self, TypedDict, Unpack
+from typing import NamedTuple, Self, TypedDict, Unpack
+from urllib.parse import urlsplit, urlunsplit
 
 from hyperly import _config, _native
 from hyperly._build import HeaderInput, add_query, build_url, encode_body
-from hyperly._config import UNSET, Settings, invalid
-from hyperly._models import Headers, Request, Response
+from hyperly._config import UNSET, Settings, StatusRule, invalid
+from hyperly._models import Headers, Request, Response, status_error
 
 DEFAULT_TIMEOUT = 30.0
 
@@ -42,14 +43,23 @@ class RequestOptions(TypedDict, total=False):
     timeout: float
     max_body_size: int | None
     response_type: str
+    validate_status: StatusRule | None
+    receive_error_body: bool
 
 
 type _Headers = list[tuple[str, bytes]]
 type _Send = tuple[str, str, _Headers, _Headers, str | None, bytes | None, float]
-type _Prepared = tuple[_Send, int | None, str]  # engine arguments, body limit, response type
 
 
-def _prepare(settings: Settings, method: object, url: object, options: RequestOptions) -> _Prepared:
+class _Call(NamedTuple):
+    send: _Send  # the engine's arguments
+    limit: int | None
+    kind: str
+    rule: StatusRule | None
+    error_body: bool
+
+
+def _prepare(settings: Settings, method: object, url: object, options: RequestOptions) -> _Call:
     """Raises before any network activity."""
     unknown = options.keys() - RequestOptions.__annotations__.keys()
     if unknown:
@@ -70,7 +80,10 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
     )
     if content_type is not None and not any(n.lower() == "content-type" for n, _ in headers + scoped):
         headers.append(("content-type", content_type.encode()))
-    return (method, full, headers, scoped, settings.base_url, body, timeout), limit, kind
+    rule = _config.validate_status(options.get("validate_status", settings.validate_status))
+    error_body = _config.receive_error_body(options.get("receive_error_body", settings.receive_error_body))
+    send = (method, full, headers, scoped, settings.base_url, body, timeout)
+    return _Call(send, limit, kind, rule, error_body)
 
 
 def _settings(*args: object) -> Settings:
@@ -79,9 +92,22 @@ def _settings(*args: object) -> Settings:
     return settings
 
 
-def _response(
-    handle: _native.ResponseHandle, content: bytes, kind: str, sent: bytes | None, started: float
-) -> Response:
+def _unsent(call: _Call) -> Request | None:
+    """The request as built, for errors raised before there is a response."""
+    method, url, headers, _, _, body, _ = call.send
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # a URL too broken to describe; the engine's error stands alone
+        return None
+    clean = parts._replace(netloc=parts.netloc.rpartition("@")[2])
+    return Request(method, urlunsplit(clean), Headers((n, v.decode("latin-1")) for n, v in headers), body)
+
+
+def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
+    return Request(handle.method, handle.url, Headers(handle.sent_headers), call.send[5])
+
+
+def _response(handle: _native.ResponseHandle, call: _Call, content: bytes, started: float) -> Response:
     return Response(
         handle.status,
         handle.reason,
@@ -89,9 +115,14 @@ def _response(
         content,
         handle.url,
         timedelta(seconds=time.perf_counter() - started),
-        Request(handle.method, handle.url, Headers(handle.sent_headers), sent),
-        response_type=kind,
+        _sent(handle, call),
+        response_type=call.kind,
+        status_rule=call.rule,
     )
+
+
+# An error body that cannot be had does not hide the status error.
+_UNREADABLE = (_native.BodyTooLargeError, _native.DecodingError)
 
 
 class Client:
@@ -105,18 +136,40 @@ class Client:
         sensitive_headers: Collection[str] = (),
         response_type: str = "json",
         max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
+        validate_status: StatusRule | None = None,
+        receive_error_body: bool = True,
     ) -> None:
         self._settings = _settings(
-            base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size
+            base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
+            validate_status, receive_error_body,
         )
         self._engine = _native.Engine()
 
     def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
         started = time.perf_counter()
-        args, limit, kind = _prepare(self._settings, method, url, options)
-        handle = self._engine.send_blocking(*args)
+        call = _prepare(self._settings, method, url, options)
         try:
-            return _response(handle, handle.read_all(limit), kind, args[5], started)
+            handle = self._engine.send_blocking(*call.send)
+        except _native.HyperlyError as e:
+            e.request = _unsent(call)
+            raise
+        try:
+            rejected = call.rule is not None and not call.rule(handle.status)
+            content = b""
+            if not rejected or call.error_body:
+                try:
+                    content = handle.read_all(call.limit)
+                except _UNREADABLE:
+                    if not rejected:
+                        raise
+            response = _response(handle, call, content, started)
+            if rejected:
+                raise status_error(response)
+            return response
+        except _native.HyperlyError as e:
+            if e.request is None:
+                e.request = _sent(handle, call)
+            raise
         finally:
             handle.close()
 
@@ -167,18 +220,40 @@ class AsyncClient:
         sensitive_headers: Collection[str] = (),
         response_type: str = "json",
         max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
+        validate_status: StatusRule | None = None,
+        receive_error_body: bool = True,
     ) -> None:
         self._settings = _settings(
-            base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size
+            base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
+            validate_status, receive_error_body,
         )
         self._engine = _native.Engine()
 
     async def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
         started = time.perf_counter()
-        args, limit, kind = _prepare(self._settings, method, url, options)
-        handle = await self._engine.send_async(*args)
+        call = _prepare(self._settings, method, url, options)
         try:
-            return _response(handle, await handle.read_all_async(limit), kind, args[5], started)
+            handle = await self._engine.send_async(*call.send)
+        except _native.HyperlyError as e:
+            e.request = _unsent(call)
+            raise
+        try:
+            rejected = call.rule is not None and not call.rule(handle.status)
+            content = b""
+            if not rejected or call.error_body:
+                try:
+                    content = await handle.read_all_async(call.limit)
+                except _UNREADABLE:
+                    if not rejected:
+                        raise
+            response = _response(handle, call, content, started)
+            if rejected:
+                raise status_error(response)
+            return response
+        except _native.HyperlyError as e:
+            if e.request is None:
+                e.request = _sent(handle, call)
+            raise
         finally:
             handle.close()
 
