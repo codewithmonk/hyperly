@@ -14,7 +14,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Add the dependency changes of plan Technical Context: tokio features `time` and `sync`; direct `hyper`, `http-body`, `bytes`, `tower-layer`, `tower-service` at the versions already in `Cargo.lock`. Compression features come later, in story 3. File: `Cargo.toml`. Accept: `cargo check` and `cargo deny check` exit 0, and `Cargo.lock` gains no new package.
+- [X] T001 Add the dependency changes of plan Technical Context: tokio features `time` and `sync`; direct `hyper`, `http-body`, `bytes`, `tower-layer`, `tower-service` at the versions already in `Cargo.lock`. Compression features come later, in story 3. File: `Cargo.toml`. Accept: `cargo check` and `cargo deny check` exit 0, and `Cargo.lock` gains no new package.
 
 ---
 
@@ -22,10 +22,10 @@
 
 Only the shared send path and a test server that can see requests. Everything else belongs to a story.
 
-- [ ] T002 Extend the scripted server so it records method, path with query, header list and body bytes of every request, reads bodies by `Content-Length`, and can keep connections open (opt-in per server, default unchanged). File: `tests/support/server.py`, `tests/unit/test_test_server.py`. Accept: `uv run pytest tests/unit tests/integration` passes unchanged, plus a new self-check at `tests/unit/test_test_server.py` that sends two POSTs on one socket and sees both recorded.
-- [ ] T003 Replace `fetch` with a one-hop `send` that takes method, URL, header list (bytes values), optional body bytes and a total timeout, rejects a bad method or header before any I/O, and returns the response head with the body unread (research D-4, D-5). File: `src/exchange.rs`, `src/lib.rs`. Accept: `cargo test` passes, including cases for a bad method name and a header value containing CRLF.
-- [ ] T004 Replace `get_blocking`/`get_async` with `send_blocking`/`send_async` returning a `ResponseHandle` (status, headers, url, `read_all`, `read_all_async`, `close`), as in contracts/python-api.md Private engine contract; delete `fetch.rs`. File: `src/engine.rs`, `src/lib.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
-- [ ] T005 Switch the stubs and `Client.get`/`AsyncClient.get` to the new engine calls with no public change. File: `python/hyperly/_native.pyi`, `python/hyperly/_client.py`. Accept: `uv run pytest tests` passes with no 001 test edited.
+- [X] T002 Extend the scripted server so it records method, path with query, header list and body bytes of every request, reads bodies by `Content-Length`, and can keep connections open (opt-in per server, default unchanged). File: `tests/support/server.py`, `tests/unit/test_test_server.py`. Accept: `uv run pytest tests/unit tests/integration` passes unchanged, plus a new self-check at `tests/unit/test_test_server.py` that sends two POSTs on one socket and sees both recorded.
+- [X] T003 Replace `fetch` with a one-hop `send` that takes method, URL, header list (bytes values), optional body bytes and a total timeout, rejects a bad method or header before any I/O, and returns the response head with the body unread (research D-4, D-5). File: `src/exchange.rs`, `src/lib.rs`. Accept: `cargo test` passes, including cases for a bad method name and a header value containing CRLF.
+- [X] T004 Replace `get_blocking`/`get_async` with `send_blocking`/`send_async` returning a `ResponseHandle` (status, headers, url, `read_all`, `read_all_async`, `close`), as in contracts/python-api.md Private engine contract; delete `fetch.rs`. File: `src/engine.rs`, `src/lib.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
+- [X] T005 Switch the stubs and `Client.get`/`AsyncClient.get` to the new engine calls with no public change. File: `python/hyperly/_native.pyi`, `python/hyperly/_client.py`. Accept: `uv run pytest tests` passes with no 001 test edited.
 
 **Checkpoint**: 001 behaves as before on the new send path.
 

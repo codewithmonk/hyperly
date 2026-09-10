@@ -396,11 +396,16 @@ dependencies = [
 name = "hyperly-engine"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http-body",
+ "hyper",
  "pyo3",
  "pyo3-async-runtimes",
  "reqwest",
  "rustls",
  "tokio",
+ "tower-layer",
+ "tower-service",
 ]
 
 [[package]]
