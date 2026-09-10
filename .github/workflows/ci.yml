@@ -63,6 +63,8 @@ jobs:
         run: uv run python scripts/pipeline.py
         env:
           PIPELINE_PYTHON: ${{ matrix.python }}
+          # SC-004's 50 ms is relaxed on macOS Intel only (research.md, Spike C)
+          HEARTBEAT_MAX_GAP_MS: ${{ matrix.os == 'macos-15-intel' && '100' || '50' }}
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}-${{ matrix.python }}

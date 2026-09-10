@@ -204,7 +204,7 @@ Early checks that decide later design. Start them at the beginning and run them 
 - [X] T077 [US7] Add the test step: run `tests/unit` and `tests/integration` against the installed wheel in the same fresh venv. File: `scripts/pipeline.py`. Accept: Output shows `hyperly.__file__` under the venv's `site-packages` and pytest passes.
 - [X] T078 [P] [US7] Test: with `PIPELINE_INJECT_FAILURE=lint` the pipeline exits non-zero and names the step (spec Story 7 scenario 3). File: `tests/packaging/test_pipeline_fails_on_breakage.py`. Accept: Passes.
 - [X] T079 [US7] Create the CI workflow with the Linux glibc jobs (x86_64 and aarch64), each running `python scripts/pipeline.py` with Rust build caching. File: `.github/workflows/ci.yml`. Accept: Both jobs green on a pushed branch.
-- [ ] T080 [US7] Add the Linux musl jobs (x86_64 and aarch64) in Alpine containers with `ca-certificates` installed. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
+- [X] T080 [US7] Add the Linux musl jobs (x86_64 and aarch64) in Alpine containers with `ca-certificates` installed. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
 - [X] T081 [US7] Add the macOS jobs (x86_64 and arm64); confirm current runner labels first (research D-14). File: `.github/workflows/ci.yml`. Accept: Both jobs green.
 - [X] T082 [US7] Add the Windows jobs: x86_64 with `AWS_LC_SYS_PREBUILT_NASM=1`, arm64 with the clang-cl component. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
 - [ ] T083 [US7] Add the Python dimension: 3.13, 3.14, 3.14t, 3.15, 3.15t, using the wheel plan recorded by the Spike A task. File: `.github/workflows/ci.yml`. Accept: Every platform runs every applicable interpreter and is green.
@@ -212,7 +212,7 @@ Early checks that decide later design. Start them at the beginning and run them 
 - [X] T085 [US7] Add a scheduled workflow that runs the pipeline 10 times on an unchanged commit and fails if outcomes differ or any run exceeds 15 minutes per platform (SC-006). File: `.github/workflows/repeat.yml`. Accept: One scheduled or manual run completes with 10 identical green outcomes.
 - [X] T086 [US7] Write the pipeline guide: how to run it locally per platform, prerequisites (NASM or `AWS_LC_SYS_PREBUILT_NASM=1` on Windows x86_64, clang-cl on Windows arm64, `ca-certificates` on minimal Linux) and troubleshooting. File: `docs/pipeline.md`. Accept: Every command in the guide was run once and worked.
 - [ ] T087 [US7] Have someone unfamiliar with the project follow the guide on their own platform; record the minutes taken and any gaps in the guide (SC-007). File: `docs/pipeline.md`. Accept: Recorded time is under 30 minutes, or the gaps found are fixed and the walkthrough repeated.
-- [ ] T088 [US7] Delete the throwaway spike workflow now that the CI workflow covers those targets. File: `.github/workflows/spike-awslc.yml`. Accept: The file is gone and the CI workflow is still green.
+- [X] T088 [US7] Delete the throwaway spike workflow now that the CI workflow covers those targets. File: `.github/workflows/spike-awslc.yml`. Accept: The file is gone and the CI workflow is still green.
 
 **Checkpoint**: pipeline green on all target platforms; injected-failure test passes.
 
