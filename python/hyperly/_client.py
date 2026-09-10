@@ -41,11 +41,6 @@ def _validated_args(url: str, timeout: float, max_body_size: int) -> tuple[str, 
     return url, float(timeout), max_body_size
 
 
-def _response(raw: tuple[int, list[tuple[str, str]], bytes]) -> Response:
-    status, headers, body = raw
-    return Response(status, Headers(headers), body)
-
-
 class Client:
     def __init__(self) -> None:
         self._engine = _native.Engine()
@@ -58,7 +53,11 @@ class Client:
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
     ) -> Response:
         u, t, m = _validated_args(url, timeout, max_body_size)
-        return _response(self._engine.get_blocking(u, t, m))
+        handle = self._engine.send_blocking("GET", u, [], None, t)
+        try:
+            return Response(handle.status, Headers(handle.headers), handle.read_all(m))
+        finally:
+            handle.close()
 
     def close(self) -> None:
         self._engine.close()
@@ -87,7 +86,11 @@ class AsyncClient:
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
     ) -> Response:
         u, t, m = _validated_args(url, timeout, max_body_size)
-        return _response(await self._engine.get_async(u, t, m))
+        handle = await self._engine.send_async("GET", u, [], None, t)
+        try:
+            return Response(handle.status, Headers(handle.headers), await handle.read_all_async(m))
+        finally:
+            handle.close()
 
     async def aclose(self) -> None:
         self._engine.close()

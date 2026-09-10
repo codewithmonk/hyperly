@@ -1,6 +1,6 @@
 mod engine;
 mod error;
-mod fetch;
+mod exchange;
 mod runtime;
 
 use pyo3::prelude::*;
@@ -12,5 +12,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let _ = pyo3_async_runtimes::tokio::init_with_runtime(runtime::runtime());
     error::register(m)?;
     m.add_class::<engine::Engine>()?;
+    m.add_class::<engine::ResponseHandle>()?;
     Ok(())
 }
