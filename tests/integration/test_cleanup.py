@@ -24,6 +24,9 @@ async def test_no_leaks_after_1000_requests(
     for i in range(250):
         sync.get(server.url(f"/s{i}"))
         with pytest.raises(HyperlyError):
+            sync.get(server.url("/trunc"))
+    for _ in range(5):  # refused connections: Windows takes ~2 s each, so only a few
+        with pytest.raises(HyperlyError):
             sync.get(f"http://127.0.0.1:{closed_port()}/")
     ac = AsyncClient()
     for i in range(250):

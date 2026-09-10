@@ -44,6 +44,9 @@ def run(name: str, cmd: list[str]) -> bool:
     ):
         print(f"[inject] step '{name}' forced to fail")
         return False
+    if name == "build":  # `uv sync` leaves an editable wheel (a .pth into the source tree) here
+        for old in (ROOT / "target/wheels").glob("*.whl"):
+            old.unlink()
     cmd = [wheel() if c == "@WHEEL@" else c for c in cmd]
     return subprocess.run(cmd, cwd=ROOT).returncode == 0
 
