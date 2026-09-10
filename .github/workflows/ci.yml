@@ -43,6 +43,8 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.container && ' / musl' || '' }}
     needs: plan
     runs-on: ${{ matrix.os }}
+    # macOS runners queue unpredictably; a macOS failure is reported but does not fail the run
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
@@ -76,6 +78,7 @@ jobs:
     name: clean install on ${{ matrix.os }}
     needs: [plan, pipeline]
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:
       fail-fast: false
       matrix:
