@@ -1,7 +1,12 @@
+use crate::body::{Progress, Tracked};
+use crate::connect::{ConnectLimit, Connecting, CONNECTING};
 use crate::error::{map_body_error, map_reqwest_error, EngineError, Kind};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION};
 use reqwest::{Method, Url};
+use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::{timeout_at, Instant};
 
 pub struct SendSpec {
     pub method: String,
@@ -11,8 +16,11 @@ pub struct SendSpec {
     pub scoped_headers: Vec<(String, Vec<u8>)>,
     pub scope_url: Option<String>,
     pub body: Option<Vec<u8>>,
-    pub timeout: Option<f64>,
+    /// (total, connect, send, receive) in seconds.
+    pub limits: Limits,
 }
+
+pub type Limits = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
 
 /// `decoding` asks for compressed responses and decompresses them. The other client returns the
 /// body and headers as sent: for HEAD and for callers who set their own Accept-Encoding.
@@ -29,6 +37,7 @@ pub fn build_clients() -> Result<Clients, reqwest::Error> {
             .no_proxy()
             .pool_max_idle_per_host(16)
             .pool_idle_timeout(Duration::from_secs(30))
+            .connector_layer(ConnectLimit)
     };
     Ok(Clients {
         decoding: builder().build()?,
@@ -48,6 +57,9 @@ pub struct Sent {
     pub host: String,
     pub method: String,
     pub headers: Vec<(String, String)>,
+    /// Still apply while the body is read.
+    pub receive: Option<Duration>,
+    pub deadline: Option<Instant>,
 }
 
 /// Absolute http(s) URL with a host; raised before any network activity.
@@ -82,6 +94,70 @@ fn header_map(headers: &[(String, Vec<u8>)]) -> Result<HeaderMap, EngineError> {
     Ok(map)
 }
 
+fn duration(seconds: Option<f64>) -> Result<Option<Duration>, EngineError> {
+    seconds
+        .map(|s| {
+            Duration::try_from_secs_f64(s).map_err(|_| EngineError::invalid("timeout out of range"))
+        })
+        .transpose()
+}
+
+/// How often the send and receive limits are looked at; the other two need no polling.
+const TICK: Duration = Duration::from_millis(50);
+
+/// Waits for the response head while enforcing the send, receive and total limits.
+/// Send runs while the body is being taken and measures time without progress; receive runs
+/// once no connect is under way and the body is handed over (spec FR-024).
+async fn limited<T>(
+    exchange: impl Future<Output = T>,
+    connecting: &Connecting,
+    body: Option<Progress>,
+    send: Option<Duration>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+    host: &str,
+) -> Result<T, EngineError> {
+    let started = Instant::now();
+    let mut exchange = std::pin::pin!(exchange);
+    let fail = |kind, detail| Err(EngineError::new(kind, Some(host), detail));
+    loop {
+        let now = Instant::now();
+        let mut wake = deadline;
+        if send.is_some() || receive.is_some() {
+            wake = Some(wake.map_or(now + TICK, |w| w.min(now + TICK)));
+        }
+        let done = match wake {
+            Some(at) => timeout_at(at, &mut exchange).await.ok(),
+            None => Some((&mut exchange).await),
+        };
+        if let Some(value) = done {
+            return Ok(value);
+        }
+        let now = Instant::now();
+        if deadline.is_some_and(|d| now >= d) {
+            return fail(Kind::Deadline, "total deadline exceeded");
+        }
+        let sending = body.as_ref().map(Progress::get);
+        if let (Some(limit), Some(s)) = (send, sending) {
+            if s.done.is_none() && s.last_pull.is_some_and(|last| now >= last + limit) {
+                return fail(Kind::SendTimeout, "sending stalled");
+            }
+        }
+        if let Some(limit) = receive {
+            let handed_over = match sending {
+                Some(s) => s.done,
+                None => Some(started),
+            };
+            if let Some(since) = handed_over.filter(|_| !connecting.in_progress()) {
+                let since = since.max(connecting.finished_at().unwrap_or(since));
+                if now >= since + limit {
+                    return fail(Kind::ReceiveTimeout, "no response in time");
+                }
+            }
+        }
+    }
+}
+
 /// One request, one response head; the body is left unread.
 pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError> {
     let (url, host) = parse_url(&spec.url)?;
@@ -103,28 +179,49 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
     } else {
         &clients.decoding
     };
+    let (total, connect, send_limit, receive) = spec.limits;
+    let (connect, send_limit, receive) = (
+        duration(connect)?,
+        duration(send_limit)?,
+        duration(receive)?,
+    );
+    let deadline = duration(total)?.map(|d| Instant::now() + d);
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
     let mut request = client.request(method, url).headers(scoped).headers(headers);
+    let mut progress = None;
     if let Some(body) = spec.body {
-        request = request.body(body);
-    }
-    if let Some(seconds) = spec.timeout {
-        let timeout = Duration::try_from_secs_f64(seconds)
-            .map_err(|_| EngineError::invalid("timeout out of range"))?;
-        request = request.timeout(timeout);
+        // An empty body is never polled, so it has no send phase to track.
+        request = if body.is_empty() {
+            request.body(body)
+        } else {
+            let (tracked, sending) = Tracked::new(body);
+            progress = Some(sending);
+            request.body(reqwest::Body::wrap(tracked))
+        };
     }
     let request = request.build().map_err(|e| map_reqwest_error(&e, &host))?;
     let method = request.method().to_string();
     let headers = pairs(request.headers());
-    let response = client
-        .execute(request)
-        .await
-        .map_err(|e| map_reqwest_error(&e, &host))?;
+    let connecting = Connecting::new(connect);
+    let exchange = CONNECTING.scope(Arc::clone(&connecting), client.execute(request));
+    let response = limited(
+        exchange,
+        &connecting,
+        progress,
+        send_limit,
+        receive,
+        deadline,
+        &host,
+    )
+    .await?
+    .map_err(|e| map_reqwest_error(&e, &host))?;
     Ok(Sent {
         response,
         host,
         method,
         headers,
+        receive,
+        deadline,
     })
 }
 
@@ -151,10 +248,35 @@ pub fn reason(response: &reqwest::Response) -> String {
     }
 }
 
+/// The next piece of the body, within the receive limit and the deadline. Time the caller
+/// spends between calls counts toward neither limit's idle time.
+pub async fn read_chunk(
+    response: &mut reqwest::Response,
+    host: &str,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) -> Result<Option<bytes::Bytes>, EngineError> {
+    let idle = receive.map(|limit| Instant::now() + limit);
+    let (at, kind, detail) = match (idle, deadline) {
+        (Some(i), Some(d)) if i < d => (Some(i), Kind::ReceiveTimeout, "the body stalled"),
+        (_, Some(d)) => (Some(d), Kind::Deadline, "total deadline exceeded"),
+        (i, None) => (i, Kind::ReceiveTimeout, "the body stalled"),
+    };
+    let chunk = match at {
+        Some(at) => timeout_at(at, response.chunk())
+            .await
+            .map_err(|_| EngineError::new(kind, Some(host), detail))?,
+        None => response.chunk().await,
+    };
+    chunk.map_err(|e| map_body_error(&e, host))
+}
+
 pub async fn read_all(
     mut response: reqwest::Response,
     host: &str,
     max_size: Option<u64>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<Vec<u8>, EngineError> {
     let max = max_size.unwrap_or(u64::MAX);
     let too_large = || EngineError::new(Kind::TooLarge, Some(host), "body exceeds max_body_size");
@@ -162,11 +284,7 @@ pub async fn read_all(
         return Err(too_large());
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| map_body_error(&e, host))?
-    {
+    while let Some(chunk) = read_chunk(&mut response, host, receive, deadline).await? {
         if (body.len() + chunk.len()) as u64 > max {
             return Err(too_large());
         }
@@ -188,7 +306,7 @@ mod tests {
             scoped_headers: vec![],
             scope_url: None,
             body: None,
-            timeout: None,
+            limits: (None, None, None, None),
         }
     }
 

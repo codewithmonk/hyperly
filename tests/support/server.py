@@ -21,6 +21,8 @@ class Route:
     truncate_after: int | None = None  # declare len(body), send this many bytes, close
     declared_length: int | None = None  # override Content-Length (larger than sent)
     generated_size: int | None = None  # body of this many bytes, generated on the fly
+    hang: bool = False  # after the (partial) body, keep the connection open and send nothing
+    trickle: float = 0.0  # seconds between body bytes
 
 
 @dataclass
@@ -37,7 +39,12 @@ class Recorded:
 class TestServer:
     __test__ = False
 
-    def __init__(self, ssl_context: ssl.SSLContext | None = None, keep_alive: bool = False) -> None:
+    def __init__(
+        self, ssl_context: ssl.SSLContext | None = None, keep_alive: bool = False, stall: str | None = None
+    ) -> None:
+        """`stall`: "handshake" never answers anything (so TLS cannot complete), "upload" stops after the
+        request head, "early" replies after the head without reading the body."""
+        self.stall = stall
         self.routes: dict[str, Route] = {}
         self.requests: list[str] = []
         self.recorded: list[Recorded] = []
@@ -92,6 +99,16 @@ class TestServer:
             if self._ssl:
                 conn = self._ssl.wrap_socket(conn, server_side=True)
             conn.settimeout(30)
+            if self.stall == "handshake":
+                self._stop.wait(30)
+                return
+            if self.stall in ("upload", "early"):
+                head = conn.recv(1024)
+                if self.stall == "early":
+                    conn.sendall(b"HTTP/1.1 413 Too Large\r\nContent-Length: 4\r\n\r\nfull")
+                self.requests.append(head.split(b" ", 2)[1].decode())
+                self._stop.wait(30)
+                return
             buffered = b""
             while True:
                 request, buffered = self._read(conn, buffered)
@@ -164,5 +181,12 @@ class TestServer:
             return
         if r.truncate_after is not None:
             body = body[: r.truncate_after]
-        conn.sendall(body)
+        if r.trickle:
+            for i in range(len(body)):
+                conn.sendall(body[i : i + 1])
+                time.sleep(r.trickle)
+        else:
+            conn.sendall(body)
         self.sent[path] = self.sent.get(path, 0) + len(body)
+        if r.hang:
+            conn.recv(1)  # returns as soon as the client hangs up

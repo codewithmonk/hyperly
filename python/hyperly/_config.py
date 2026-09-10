@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import enum
+import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Final
@@ -51,6 +52,10 @@ LIST_STYLES: Final = ("repeat", "brackets", "indices")
 RESPONSE_TYPES: Final = ("json", "text", "bytes")
 DEFAULT_MAX_BODY_SIZE: Final = 64 * 1024 * 1024
 _U64_MAX: Final = 2**64 - 1
+MAX_TIMEOUT: Final = 365 * 24 * 3600.0  # one year; larger values are almost certainly mistakes
+DEFAULT_TIMEOUT: Final = 30.0
+
+type Timeout = float | None | Unset  # not given, off, or seconds
 
 type HeaderItems = list[tuple[str, bytes | None]]  # None: remove the client's header
 
@@ -130,6 +135,20 @@ def receive_error_body(value: object) -> bool:
     return value
 
 
+def timeout(value: object, name: str = "timeout") -> Timeout:
+    if value is None or value is UNSET:
+        return value
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise invalid(f"{name} must be a number or None")
+    try:
+        finite = math.isfinite(value)  # OverflowError for an int too large for a float
+    except OverflowError:
+        finite = False
+    if not finite or not 0 < value <= MAX_TIMEOUT:
+        raise invalid(f"{name} must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
+    return float(value)
+
+
 def sensitive_headers(value: object) -> frozenset[str]:
     if isinstance(value, str) or not isinstance(value, Iterable):
         raise invalid("sensitive_headers must be a collection of header names")
@@ -152,6 +171,10 @@ class Settings:
     max_body_size: int | None = DEFAULT_MAX_BODY_SIZE
     validate_status: StatusRule | None = None
     receive_error_body: bool = True
+    timeout: Timeout = UNSET
+    connect_timeout: Timeout = UNSET
+    send_timeout: Timeout = UNSET
+    receive_timeout: Timeout = UNSET
 
 
 def settings(
@@ -164,6 +187,10 @@ def settings(
     limit: object,
     rule: object,
     error_body: object,
+    total: object,
+    connect: object,
+    send: object,
+    receive: object,
 ) -> Settings:
     if params is not None and not isinstance(params, Mapping):
         raise invalid("params must be a mapping")
@@ -177,4 +204,8 @@ def settings(
         max_body_size=max_body_size(limit),
         validate_status=validate_status(rule),
         receive_error_body=receive_error_body(error_body),
+        timeout=timeout(total),
+        connect_timeout=timeout(connect, "connect_timeout"),
+        send_timeout=timeout(send, "send_timeout"),
+        receive_timeout=timeout(receive, "receive_timeout"),
     )

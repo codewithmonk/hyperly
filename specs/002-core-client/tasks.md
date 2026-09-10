@@ -136,22 +136,22 @@ Only the shared send path and a test server that can see requests. Everything el
 
 **Independent test**: spec story 5 scenarios against servers that stall at each phase.
 
-- [ ] T042 [US5] Spike S1: run the connector hook and send-progress body over HTTPS with HTTP/2, including several requests waiting on one connecting socket; record what the connect limit covers. File: `specs/002-core-client/research.md`. Accept: research.md has a "Spike S1 result" section; if the connect limit misses waiters, the section names the fix and the tasks below are updated.
+- [X] T042 [US5] Spike S1: run the connector hook and send-progress body over HTTPS with HTTP/2, including several requests waiting on one connecting socket; record what the connect limit covers. File: `specs/002-core-client/research.md`. Accept: research.md has a "Spike S1 result" section; if the connect limit misses waiters, the section names the fix and the tasks below are updated.
 
 ### Tests
 
-- [ ] T043 [US5] Add stall modes to the test server: accept TCP but never answer the TLS handshake (a portable way to stall the connect phase, no certificate needed), stop reading the body, stop mid-body, trickle. File: `tests/support/server.py`, `tests/unit/test_test_server.py`. Accept: `uv run pytest tests/unit/test_test_server.py` passes with one case per mode.
-- [ ] T044 [US5] Write tests for each limit and its error (32 MiB body for send), per-request override of one limit, `None` turning it off, a bodyless request having no send phase, an early response, and firing within 500 ms (SC-006). File: `tests/integration/test_timeouts.py`. Accept: `uv run pytest tests/integration/test_timeouts.py` collects and fails because the behaviour is missing.
+- [X] T043 [US5] Add stall modes to the test server: accept TCP but never answer the TLS handshake (a portable way to stall the connect phase, no certificate needed), stop reading the body, stop mid-body, trickle. File: `tests/support/server.py`, `tests/unit/test_test_server.py`. Accept: `uv run pytest tests/unit/test_test_server.py` passes with one case per mode.
+- [X] T044 [US5] Write tests for each limit and its error (32 MiB body for send), per-request override of one limit, `None` turning it off, a bodyless request having no send phase, an early response, and firing within 500 ms (SC-006). File: `tests/integration/test_timeouts.py`. Accept: `uv run pytest tests/integration/test_timeouts.py` collects and fails because the behaviour is missing.
 
 ### Implementation
 
-- [ ] T045 [P] [US5] Add `ConnectTimeout`, `SendTimeout`, `ReceiveTimeout`, `DeadlineExceeded` under `TimeoutError`, category `timeout`. File: `src/error.rs`. Accept: `cargo test` passes and `test_error_hierarchy` still passes.
-- [ ] T046 [P] [US5] Write the connector hook: a `tower` layer applying a task-local connect limit and recording whether a connect is in progress (research D-1). File: `src/connect.rs`, `src/lib.rs`. Accept: `cargo test` shows it runs for a new connection, not for a reused one, and times out a slow one.
-- [ ] T047 [P] [US5] Write the request body that yields 64 KiB pieces, keeps `Content-Length` and records the time of the last pull. File: `src/body.rs`, `src/lib.rs`. Accept: `cargo test` shows exact size hint and progress updates.
-- [ ] T048 [US5] Run the four limits around one hop: total deadline, connect via the hook, send watchdog, receive until the head; install the hook on both reqwest clients and use none of reqwest's timeouts. File: `src/exchange.rs`, `src/engine.rs`. Accept: `uv run pytest tests/integration/test_timeouts.py` passes for connect, send and head cases.
-- [ ] T049 [US5] Apply the receive limit and the deadline to each body read. File: `src/engine.rs`. Accept: `uv run pytest tests/integration/test_timeouts.py` passes for mid-body and trickle cases.
-- [ ] T050 [US5] Add the four timeout settings and overrides, with buffered defaults (data-model.md CS.timeout, CS.connect_timeout, CS.send_timeout, CS.receive_timeout). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_timeouts.py tests/unit` passes
-- [ ] T051 [US5] Document the timeout table and the send-limit blind spot and add or update its parity rows (timeouts). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 5 appears in the guide, each parity row names its test file, and its examples run.
+- [X] T045 [P] [US5] Add `ConnectTimeout`, `SendTimeout`, `ReceiveTimeout`, `DeadlineExceeded` under `TimeoutError`, category `timeout`. File: `src/error.rs`. Accept: `cargo test` passes and `test_error_hierarchy` still passes.
+- [X] T046 [P] [US5] Write the connector hook: a `tower` layer applying a task-local connect limit and recording whether a connect is in progress (research D-1). File: `src/connect.rs`, `src/lib.rs`. Accept: `cargo test` shows it runs for a new connection, not for a reused one, and times out a slow one.
+- [X] T047 [P] [US5] Write the request body that yields 64 KiB pieces, keeps `Content-Length` and records the time of the last pull. File: `src/body.rs`, `src/lib.rs`. Accept: `cargo test` shows exact size hint and progress updates.
+- [X] T048 [US5] Run the four limits around one hop: total deadline, connect via the hook, send watchdog, receive until the head; install the hook on both reqwest clients and use none of reqwest's timeouts. File: `src/exchange.rs`, `src/engine.rs`. Accept: `uv run pytest tests/integration/test_timeouts.py` passes for connect, send and head cases.
+- [X] T049 [US5] Apply the receive limit and the deadline to each body read. File: `src/engine.rs`. Accept: `uv run pytest tests/integration/test_timeouts.py` passes for mid-body and trickle cases.
+- [X] T050 [US5] Add the four timeout settings and overrides, with buffered defaults (data-model.md CS.timeout, CS.connect_timeout, CS.send_timeout, CS.receive_timeout). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_timeouts.py tests/unit` passes
+- [X] T051 [US5] Document the timeout table and the send-limit blind spot and add or update its parity rows (timeouts). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 5 appears in the guide, each parity row names its test file, and its examples run.
 
 ---
 
