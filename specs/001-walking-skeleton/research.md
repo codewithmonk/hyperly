@@ -95,11 +95,23 @@ Approach: a CI-independent test CA. `trustme` issues a certificate for 127.0.0.1
 - US6 (T071): the heartbeat (1 s delay), 32 MiB-body, cancel, GIL-release and in-loop tests all passed first time; no blocking fix was needed.
 - Only Linux x86_64 was built or run. Spike C, the macOS aws-lc check and runner labels are not done.
 
+### Spike C result (D-7)
+No throwaway workflow was needed: `ci.yml` built the crate on every target in [run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063) (2026-12-10).
+
+| Target | Runner | Result |
+|---|---|---|
+| macOS x86_64 | `macos-15-intel` | pass |
+| macOS arm64 | `macos-latest` | pass |
+| Windows x86_64 (prebuilt NASM) | `windows-latest` | pass |
+| Windows arm64 | `windows-11-arm` | pass, with no extra clang-cl install step |
+
+One timing flake: `test_large_body_does_not_block_loop` saw an 85 ms gap (limit 50 ms) on `macos-15-intel` / 3.15 and passed on re-run. The [10-run repeat](https://github.com/codewithmonk/hyperly/actions/runs/48409509582) on Linux passed 10 of 10, 25 to 42 s per run.
+
 ## 3. Open items carried forward
 1. R-1 positive-HTTPS test approach (D-6): **resolved**, Spike B above (Linux only).
 2. maturin dual abi3 / abi3t emission (D-3): **resolved**, abi3-py313 + cp314t + cp315t; abi3t not emitted by maturin/PyO3 yet. Revisit when it is.
-3. macOS aws-lc toolchain (D-7): **open**, unbuilt; first CI run decides.
-4. Runner labels (D-14): **provisional**, `macos-15-intel`, `macos-latest`, `windows-11-arm`, `ubuntu-24.04-arm` written into `ci.yml` from memory and not confirmed against GitHub.
-5. Spike C (Windows/macOS aws-lc builds): **open**, needs a CI run.
+3. macOS aws-lc toolchain (D-7): **resolved**, builds on both macOS runners ([run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063)).
+4. Runner labels (D-14): **resolved**, `macos-15-intel`, `macos-latest`, `windows-11-arm`, `ubuntu-24.04-arm` all ran jobs ([run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063)).
+5. Spike C (Windows/macOS aws-lc builds): **resolved**, Spike C result above.
 
 Sources: crates.io API (reqwest 0.13.5, pyo3 0.30.1, pyo3-async-runtimes 0.30.0); PyO3 CHANGELOG (0.28.0, 0.29.0); maturin Changelog 1.16.0; reqwest CHANGELOG and `client.rs`; pyo3-async-runtimes `generic.rs` and CHANGELOG; https://devguide.python.org/versions/; https://peps.python.org/pep-0803/; https://aws.github.io/aws-lc-rs/ (Linux, Windows, platform-support pages).
