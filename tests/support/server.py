@@ -1,0 +1,133 @@
+"""Scripted loopback HTTP server for tests. Raw sockets, one request per connection."""
+
+from __future__ import annotations
+
+import socket
+import ssl
+import threading
+import time
+from dataclasses import dataclass, field
+
+CHUNK = 64 * 1024
+
+
+@dataclass
+class Route:
+    status: int = 200
+    headers: list[tuple[str, bytes | str]] = field(default_factory=list)
+    body: bytes = b""
+    delay: float = 0.0  # seconds before the status line
+    silent: bool = False  # accept, then send nothing
+    truncate_after: int | None = None  # declare len(body), send this many bytes, close
+    declared_length: int | None = None  # override Content-Length (larger than sent)
+    generated_size: int | None = None  # body of this many bytes, generated on the fly
+
+
+class TestServer:
+    __test__ = False
+
+    def __init__(self, ssl_context: ssl.SSLContext | None = None) -> None:
+        self.routes: dict[str, Route] = {}
+        self.requests: list[str] = []
+        self.connections = 0
+        self.sent: dict[str, int] = {}  # body bytes written per path
+        self._ssl = ssl_context
+        self._stop = threading.Event()
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(128)
+        self.port: int = self._sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._accept, daemon=True)
+        self._lock = threading.Lock()
+
+    @property
+    def base_url(self) -> str:
+        return f"{'https' if self._ssl else 'http'}://127.0.0.1:{self.port}"
+
+    def url(self, path: str = "/") -> str:
+        return self.base_url + path
+
+    def route(self, path: str, route: Route) -> str:
+        self.routes[path] = route
+        return self.url(path)
+
+    def start(self) -> TestServer:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        try:
+            self._sock.shutdown(socket.SHUT_RDWR)  # wakes the blocked accept()
+        except OSError:
+            pass
+        self._sock.close()
+        self._thread.join(timeout=2)
+
+    def _accept(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return
+            with self._lock:
+                self.connections += 1
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    def _serve(self, conn: socket.socket) -> None:
+        try:
+            if self._ssl:
+                conn = self._ssl.wrap_socket(conn, server_side=True)
+            conn.settimeout(30)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                part = conn.recv(4096)
+                if not part:
+                    return
+                data += part
+            path = data.split(b" ", 2)[1].decode()
+            self.requests.append(path)
+            r = self.routes.get(path.split("?")[0]) or Route(body=path.encode())
+            if r.silent:
+                conn.recv(1)  # returns as soon as the client hangs up
+                return
+            if r.delay:
+                time.sleep(r.delay)
+            self._respond(conn, path, r)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def _respond(self, conn: socket.socket, path: str, r: Route) -> None:
+        body = r.body
+        length = len(body) if r.generated_size is None else r.generated_size
+        if r.declared_length is not None:
+            length = r.declared_length
+        head = f"HTTP/1.1 {r.status} X\r\n".encode()
+        names = {n.lower() for n, _ in r.headers}
+        for name, value in r.headers:
+            v = value if isinstance(value, bytes) else value.encode()
+            head += name.encode() + b": " + v + b"\r\n"
+        if "content-length" not in names and r.status not in (204, 304):
+            head += f"Content-Length: {length}\r\n".encode()
+        head += b"Connection: close\r\n\r\n"
+        conn.sendall(head)
+        if r.status in (204, 205, 304):
+            return
+        if r.generated_size is not None:
+            remaining = r.generated_size
+            block = b"x" * CHUNK
+            while remaining > 0:
+                piece = block[: min(CHUNK, remaining)]
+                conn.sendall(piece)
+                remaining -= len(piece)
+                self.sent[path] = self.sent.get(path, 0) + len(piece)
+            return
+        if r.truncate_after is not None:
+            body = body[: r.truncate_after]
+        conn.sendall(body)
+        self.sent[path] = self.sent.get(path, 0) + len(body)
