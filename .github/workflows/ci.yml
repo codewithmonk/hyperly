@@ -90,6 +90,8 @@ jobs:
           merge-multiple: true
       - name: Install the wheel with no toolchain use and run the packaging tests
         shell: bash
+        env:
+          PIPELINE_PYTHON: "3.13"  # runner system Pythons vary (Windows has 3.12, which the wheel refuses)
         run: |
           start=$(date +%s)
           uv run --no-project python scripts/install_check.py "$(ls wheels/*.whl | head -1)" tests/packaging
