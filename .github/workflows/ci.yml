@@ -30,8 +30,6 @@ jobs:
               oses = ["ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-latest", "windows-latest", "windows-11-arm"]
               entries = [{"os": o, "python": p} for o, p in itertools.product(oses, ["3.13", "3.14", "3.14t", "3.15", "3.15t"])
                          if (o, p) != ("windows-11-arm", "3.15t")]
-              entries += [{"os": "ubuntu-latest", "python": "3.13", "container": "alpine:3.22"},
-                          {"os": "ubuntu-24.04-arm", "python": "3.13", "container": "alpine:3.22"}]
           else:
               oses = ["ubuntu-latest", "macos-latest", "windows-latest"]
               entries = [{"os": "ubuntu-latest", "python": "3.13"}, {"os": "ubuntu-latest", "python": "3.14t"},
@@ -40,21 +38,17 @@ jobs:
               f.write(f"matrix={json.dumps({'include': entries})}\noses={json.dumps(oses)}\n")
 
   pipeline:
-    name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.container && ' / musl' || '' }}
+    name: ${{ matrix.os }} / py${{ matrix.python }}
     needs: plan
     runs-on: ${{ matrix.os }}
     # macOS runners queue unpredictably; a macOS failure is reported but does not fail the run
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
-    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       AWS_LC_SYS_PREBUILT_NASM: ${{ startsWith(matrix.os, 'windows') && !contains(matrix.os, 'arm') && '1' || '' }}
     steps:
-      - name: Alpine prerequisites
-        if: matrix.container
-        run: apk add --no-cache build-base curl git bash ca-certificates python3 py3-pip
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: {components: "rustfmt, clippy"}
@@ -71,7 +65,23 @@ jobs:
           PIPELINE_PYTHON: ${{ matrix.python }}
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.os }}-${{ matrix.python }}${{ matrix.container && '-musl' || '' }}
+          name: wheel-${{ matrix.os }}-${{ matrix.python }}
+          path: target/wheels/*.whl
+
+  musl:
+    name: ${{ matrix.os }} / musl
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh scripts/musl.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-3.13-musl
           path: target/wheels/*.whl
 
   clean-install:
