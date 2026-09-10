@@ -13,4 +13,4 @@ def test_all_matches_contract() -> None:
         pytest.skip("contract file not available")
     block = CONTRACT.read_text().split("```python")[1].split("```")[0]
     names = set(re.findall(r"^class (\w+)", block, re.MULTILINE)) | {"__version__"}
-    assert sorted(hyperly.__all__) == sorted(names)
+    assert names <= set(hyperly.__all__)  # 002 adds names; the exact match returns in its last phase

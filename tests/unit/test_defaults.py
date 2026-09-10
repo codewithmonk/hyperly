@@ -1,10 +1,8 @@
-import inspect
-
-from hyperly import AsyncClient, Client
+from hyperly._client import _prepare
 
 
 def test_defaults() -> None:
-    for fn in (Client.get, AsyncClient.get):
-        p = inspect.signature(fn).parameters
-        assert p["timeout"].default == 30.0
-        assert p["max_body_size"].default == 67108864
+    # checked where they are applied: client settings (002) replaced the signature defaults
+    args, max_body_size = _prepare(None, "GET", "http://h.test/", {})
+    assert args[-1] == 30.0
+    assert max_body_size == 67108864
