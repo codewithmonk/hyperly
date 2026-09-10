@@ -40,19 +40,19 @@ Only the shared send path and a test server that can see requests. Everything el
 
 ### Tests
 
-- [ ] T006 [P] [US1] Write tests for the seven methods and `request("PROPFIND", ...)`, and refusal of an empty or spaced method name. File: `tests/integration/test_methods.py`. Accept: `uv run pytest tests/integration/test_methods.py` collects and fails because the behaviour is missing.
-- [ ] T007 [P] [US1] Write tests for URL joining (spec FR-002): trailing and leading slashes, absolute override, `//host`, URL query kept, relative URL without base, bad base URL, user info becoming `Authorization`. File: `tests/unit/test_urls.py`. Accept: `uv run pytest tests/unit/test_urls.py` collects and fails because the behaviour is missing.
-- [ ] T008 [P] [US1] Write tests for the four body kinds, their default content types, an explicit content type winning, two bodies refused and unencodable JSON refused with no connection made. File: `tests/integration/test_bodies.py`. Accept: `uv run pytest tests/integration/test_bodies.py` collects and fails because the behaviour is missing.
+- [X] T006 [P] [US1] Write tests for the seven methods and `request("PROPFIND", ...)`, and refusal of an empty or spaced method name. File: `tests/integration/test_methods.py`. Accept: `uv run pytest tests/integration/test_methods.py` collects and fails because the behaviour is missing.
+- [X] T007 [P] [US1] Write tests for URL joining (spec FR-002): trailing and leading slashes, absolute override, `//host`, URL query kept, relative URL without base, bad base URL, user info becoming `Authorization`. File: `tests/unit/test_urls.py`. Accept: `uv run pytest tests/unit/test_urls.py` collects and fails because the behaviour is missing.
+- [X] T008 [P] [US1] Write tests for the four body kinds, their default content types, an explicit content type winning, two bodies refused and unencodable JSON refused with no connection made. File: `tests/integration/test_bodies.py`. Accept: `uv run pytest tests/integration/test_bodies.py` collects and fails because the behaviour is missing.
 
 ### Implementation
 
-- [ ] T009 [US1] Add `EncodingError` (subclass of `InvalidRequestError`). File: `src/error.rs`. Accept: `cargo test` passes and `hyperly._native.EncodingError.__module__ == "hyperly"`.
-- [ ] T010 [P] [US1] Relax the public-names test to require the 001 names as a subset (the exact match returns in Polish). File: `tests/packaging/test_public_names_match_contract.py`. Accept: `uv run pytest tests/packaging` passes
-- [ ] T011 [P] [US1] Create the settings module: the "not given" marker and `base_url` validation (data-model.md CS.base_url). File: `python/hyperly/_config.py`. Accept: `uv run pytest tests/unit/test_urls.py -k base` passes
-- [ ] T012 [US1] Build the final URL from base and request URL (spec FR-002). File: `python/hyperly/_build.py`. Accept: `uv run pytest tests/unit/test_urls.py` passes for the joining cases.
-- [ ] T013 [US1] Encode the body: exactly one of `content`, `text`, `json`, `data` (data-model.md Request.content), with default content types (spec FR-003); form values as plain strings for now. File: `python/hyperly/_build.py`, `tests/unit/test_build_body.py`. Accept: a new unit case per body kind in the same file passes.
-- [ ] T014 [US1] Add `request` and the `post`, `put`, `patch`, `delete`, `head`, `options` methods, passing method (data-model.md Request.method), URL (Request.url) and body through one shared code path; `get` uses it too. File: `python/hyperly/_client.py`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_methods.py tests/integration/test_bodies.py tests/unit` passes
-- [ ] T015 [US1] Document methods, URL rules and bodies and add or update its parity rows (methods, base URL, request bodies). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 1 appears in the guide, each parity row names its test file, and its examples run.
+- [X] T009 [US1] Add `EncodingError` (subclass of `InvalidRequestError`). File: `src/error.rs`. Accept: `cargo test` passes and `hyperly._native.EncodingError.__module__ == "hyperly"`.
+- [X] T010 [P] [US1] Relax the public-names test to require the 001 names as a subset (the exact match returns in Polish). File: `tests/packaging/test_public_names_match_contract.py`. Accept: `uv run pytest tests/packaging` passes
+- [X] T011 [P] [US1] Create the settings module: the "not given" marker and `base_url` validation (data-model.md CS.base_url). File: `python/hyperly/_config.py`. Accept: `uv run pytest tests/unit/test_urls.py -k base` passes
+- [X] T012 [US1] Build the final URL from base and request URL (spec FR-002). File: `python/hyperly/_build.py`. Accept: `uv run pytest tests/unit/test_urls.py` passes for the joining cases.
+- [X] T013 [US1] Encode the body: exactly one of `content`, `text`, `json`, `data` (data-model.md Request.content), with default content types (spec FR-003); form values as plain strings for now. File: `python/hyperly/_build.py`, `tests/unit/test_build_body.py`. Accept: a new unit case per body kind in the same file passes.
+- [X] T014 [US1] Add `request` and the `post`, `put`, `patch`, `delete`, `head`, `options` methods, passing method (data-model.md Request.method), URL (Request.url) and body through one shared code path; `get` uses it too. File: `python/hyperly/_client.py`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_methods.py tests/integration/test_bodies.py tests/unit` passes
+- [X] T015 [US1] Document methods, URL rules and bodies and add or update its parity rows (methods, base URL, request bodies). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 1 appears in the guide, each parity row names its test file, and its examples run.
 
 ---
 

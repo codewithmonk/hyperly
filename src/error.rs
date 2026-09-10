@@ -7,6 +7,7 @@ use pyo3::{create_exception, PyTypeInfo};
 create_exception!(hyperly, HyperlyError, PyException);
 create_exception!(hyperly, InvalidRequestError, HyperlyError);
 create_exception!(hyperly, BodyTooLargeError, HyperlyError);
+create_exception!(hyperly, EncodingError, InvalidRequestError);
 create_exception!(hyperly, TransportError, HyperlyError);
 create_exception!(hyperly, DnsError, TransportError);
 create_exception!(hyperly, ConnectError, TransportError);
@@ -128,6 +129,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BodyTooLargeError", py.get_type::<BodyTooLargeError>())?;
     m.add("TransportError", py.get_type::<TransportError>())?;
     m.add("DnsError", py.get_type::<DnsError>())?;
+    m.add("EncodingError", py.get_type::<EncodingError>())?;
     m.add("ConnectError", py.get_type::<ConnectError>())?;
     m.add("TimeoutError", timeout_type(py)?)?;
     Ok(())

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from types import TracebackType
-from typing import Self
+from typing import Self, TypedDict, Unpack
 
-from hyperly import _native
+from hyperly import _config, _native
+from hyperly._build import HeaderInput, build_url, encode_body, encode_headers
+from hyperly._config import UNSET, invalid
 from hyperly._models import Headers, Response
 
 DEFAULT_TIMEOUT = 30.0
@@ -15,49 +18,86 @@ MAX_TIMEOUT = 365 * 24 * 3600.0  # one year; larger values are almost certainly 
 _U64_MAX = 2**64 - 1
 
 
-def _invalid(detail: str) -> _native.InvalidRequestError:
-    """Same shape as the Rust-raised errors: category, host, message."""
-    message = f"invalid_request error: {detail}"
-    e = _native.InvalidRequestError(message)
-    e.category, e.host, e.message = "invalid_request", None, message
-    return e
-
-
-def _validated_args(url: str, timeout: float, max_body_size: int) -> tuple[str, float, int]:
-    if not isinstance(url, str):
-        raise _invalid("url must be a str")
+def _validated_args(timeout: float, max_body_size: int) -> tuple[float, int]:
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-        raise _invalid("timeout must be a number")
+        raise invalid("timeout must be a number")
     try:
         finite = math.isfinite(timeout)  # OverflowError for an int too large for a float
     except OverflowError:
         finite = False
     if not finite or not 0 < timeout <= MAX_TIMEOUT:
-        raise _invalid(f"timeout must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
+        raise invalid(f"timeout must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
     if isinstance(max_body_size, bool) or not isinstance(max_body_size, int):
-        raise _invalid("max_body_size must be an integer")
+        raise invalid("max_body_size must be an integer")
     if not 0 <= max_body_size <= _U64_MAX:
-        raise _invalid("max_body_size must be between 0 and 2**64 - 1")
-    return url, float(timeout), max_body_size
+        raise invalid("max_body_size must be between 0 and 2**64 - 1")
+    return float(timeout), max_body_size
+
+
+class RequestOptions(TypedDict, total=False):
+    headers: HeaderInput | None
+    content: bytes | None
+    text: str | None
+    json: object
+    data: Mapping[str, object] | None
+    timeout: float
+    max_body_size: int
+
+
+type _Prepared = tuple[tuple[str, str, list[tuple[str, bytes]], bytes | None, float], int]
+
+
+def _prepare(base: str | None, method: object, url: object, options: RequestOptions) -> _Prepared:
+    """(engine send arguments, body limit). Raises before any network activity."""
+    unknown = options.keys() - RequestOptions.__annotations__.keys()
+    if unknown:
+        raise TypeError(f"unexpected keyword argument {min(unknown)!r}")
+    if not isinstance(method, str):
+        raise invalid("method must be a str")
+    full = build_url(base, url)
+    timeout, max_body_size = _validated_args(
+        options.get("timeout", DEFAULT_TIMEOUT), options.get("max_body_size", DEFAULT_MAX_BODY_SIZE)
+    )
+    body, content_type = encode_body(
+        options.get("content"), options.get("text"), options.get("json", UNSET), options.get("data")
+    )
+    headers = encode_headers(options.get("headers"), content_type)
+    return (method, full, headers, body, timeout), max_body_size
 
 
 class Client:
-    def __init__(self) -> None:
+    def __init__(self, *, base_url: str | None = None) -> None:
+        self._base_url = _config.base_url(base_url)
         self._engine = _native.Engine()
 
-    def get(
-        self,
-        url: str,
-        *,
-        timeout: float = DEFAULT_TIMEOUT,
-        max_body_size: int = DEFAULT_MAX_BODY_SIZE,
-    ) -> Response:
-        u, t, m = _validated_args(url, timeout, max_body_size)
-        handle = self._engine.send_blocking("GET", u, [], None, t)
+    def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
+        args, max_body_size = _prepare(self._base_url, method, url, options)
+        handle = self._engine.send_blocking(*args)
         try:
-            return Response(handle.status, Headers(handle.headers), handle.read_all(m))
+            return Response(handle.status, Headers(handle.headers), handle.read_all(max_body_size))
         finally:
             handle.close()
+
+    def get(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("GET", url, **options)
+
+    def post(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("POST", url, **options)
+
+    def put(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("PUT", url, **options)
+
+    def patch(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("PATCH", url, **options)
+
+    def delete(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("DELETE", url, **options)
+
+    def head(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("HEAD", url, **options)
+
+    def options(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return self.request("OPTIONS", url, **options)
 
     def close(self) -> None:
         self._engine.close()
@@ -75,22 +115,38 @@ class Client:
 
 
 class AsyncClient:
-    def __init__(self) -> None:
+    def __init__(self, *, base_url: str | None = None) -> None:
+        self._base_url = _config.base_url(base_url)
         self._engine = _native.Engine()
 
-    async def get(
-        self,
-        url: str,
-        *,
-        timeout: float = DEFAULT_TIMEOUT,
-        max_body_size: int = DEFAULT_MAX_BODY_SIZE,
-    ) -> Response:
-        u, t, m = _validated_args(url, timeout, max_body_size)
-        handle = await self._engine.send_async("GET", u, [], None, t)
+    async def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
+        args, max_body_size = _prepare(self._base_url, method, url, options)
+        handle = await self._engine.send_async(*args)
         try:
-            return Response(handle.status, Headers(handle.headers), await handle.read_all_async(m))
+            return Response(handle.status, Headers(handle.headers), await handle.read_all_async(max_body_size))
         finally:
             handle.close()
+
+    async def get(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("GET", url, **options)
+
+    async def post(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("POST", url, **options)
+
+    async def put(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("PUT", url, **options)
+
+    async def patch(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("PATCH", url, **options)
+
+    async def delete(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("DELETE", url, **options)
+
+    async def head(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("HEAD", url, **options)
+
+    async def options(self, url: str, **options: Unpack[RequestOptions]) -> Response:
+        return await self.request("OPTIONS", url, **options)
 
     async def aclose(self) -> None:
         self._engine.close()
