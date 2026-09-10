@@ -92,6 +92,32 @@ Invalid JSON does not fail the request: `DecodingError` is raised only when `jso
 - Truncated or invalid data raises `DecodingError`, never a short body. A format without a checksum cannot reveal every damaged byte (zstd frames without one are accepted).
 - A zstd body can make the decoder reserve a large window (up to 128 MiB).
 
+## Status codes
+Nothing is raised for a 404 or 500 by default (a deliberate difference from Dio). Two ways to make a status an error:
+
+- `response.raise_for_status()` raises `StatusError` for any status outside 200–299, or by the request's rule if it had one.
+- `validate_status=lambda status: status < 500` (client or request; `None` on a request turns the client's rule off) raises as soon as the headers arrive. The rule alone decides.
+
+The error carries `request` and `response`. With `receive_error_body=False` the error body is not downloaded and `response.content` is empty. It is also empty if the body is over `max_body_size` or cannot be decompressed. An exception raised by your rule reaches you unchanged.
+
+## Errors
+
+```text
+HyperlyError
+├── InvalidRequestError        bad argument, nothing was sent
+│   └── EncodingError          a body or form value that cannot be encoded
+├── BodyTooLargeError
+├── DecodingError              damaged compressed data, or invalid JSON when read
+├── StatusError
+└── TransportError
+    ├── DnsError
+    ├── ConnectError
+    │   └── TlsError           certificate or handshake failure
+    └── TimeoutError           also the builtin TimeoutError
+```
+
+Every error has `category`, `host`, `message`, `request` and `response` (`None` where there is none). Messages and `repr` never contain credentials, query values or header values; the attached `request` and `response` objects do hold headers and URL, for you to read deliberately.
+
 ```python
 import hyperly
 
