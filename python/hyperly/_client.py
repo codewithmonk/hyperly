@@ -23,16 +23,22 @@ def _invalid(detail: str) -> _native.InvalidRequestError:
     return e
 
 
-def _validated_args(timeout: float, max_body_size: int) -> tuple[float, int]:
+def _validated_args(url: str, timeout: float, max_body_size: int) -> tuple[str, float, int]:
+    if not isinstance(url, str):
+        raise _invalid("url must be a str")
     if isinstance(timeout, bool) or not isinstance(timeout, int | float):
         raise _invalid("timeout must be a number")
-    if not math.isfinite(timeout) or not 0 < timeout <= MAX_TIMEOUT:
+    try:
+        finite = math.isfinite(timeout)  # OverflowError for an int too large for a float
+    except OverflowError:
+        finite = False
+    if not finite or not 0 < timeout <= MAX_TIMEOUT:
         raise _invalid(f"timeout must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
     if isinstance(max_body_size, bool) or not isinstance(max_body_size, int):
         raise _invalid("max_body_size must be an integer")
     if not 0 <= max_body_size <= _U64_MAX:
         raise _invalid("max_body_size must be between 0 and 2**64 - 1")
-    return float(timeout), max_body_size
+    return url, float(timeout), max_body_size
 
 
 def _response(raw: tuple[int, list[tuple[str, str]], bytes]) -> Response:
@@ -51,8 +57,8 @@ class Client:
         timeout: float = DEFAULT_TIMEOUT,
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
     ) -> Response:
-        t, m = _validated_args(timeout, max_body_size)
-        return _response(self._engine.get_blocking(url, t, m))
+        u, t, m = _validated_args(url, timeout, max_body_size)
+        return _response(self._engine.get_blocking(u, t, m))
 
     def close(self) -> None:
         self._engine.close()
@@ -80,8 +86,8 @@ class AsyncClient:
         timeout: float = DEFAULT_TIMEOUT,
         max_body_size: int = DEFAULT_MAX_BODY_SIZE,
     ) -> Response:
-        t, m = _validated_args(timeout, max_body_size)
-        return _response(await self._engine.get_async(url, t, m))
+        u, t, m = _validated_args(url, timeout, max_body_size)
+        return _response(await self._engine.get_async(u, t, m))
 
     async def aclose(self) -> None:
         self._engine.close()
