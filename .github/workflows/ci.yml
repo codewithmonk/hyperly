@@ -103,11 +103,19 @@ jobs:
           pattern: wheel-${{ matrix.os }}-3.13
           path: wheels
           merge-multiple: true
-      - name: Install the wheel with no toolchain use and run the packaging tests
+      - name: Install the wheel with no toolchain use, make one GET, then run the packaging tests
         shell: bash
         env:
           PIPELINE_PYTHON: "3.13"  # runner system Pythons vary (Windows has 3.12, which the wheel refuses)
         run: |
+          uv python install 3.13  # the interpreter is the environment, so it is outside SC-001's clock
           start=$(date +%s)
+          uv venv -q --python 3.13 .clean
+          py=.clean/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=.clean/Scripts/python.exe; fi
+          uv pip install -q --python "$py" wheels/*.whl
+          "$py" scripts/first_get.py
+          took=$(( $(date +%s) - start ))
+          echo "downloaded wheel to first successful GET: $took s (SC-001 budget 120 s)"
+          test "$took" -lt 120
           uv run --no-project python scripts/install_check.py "$(ls wheels/*.whl | head -1)" tests/packaging
-          echo "wheel download to first successful run: $(( $(date +%s) - start )) s (SC-001 budget 120 s)"

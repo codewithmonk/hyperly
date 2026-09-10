@@ -22,4 +22,4 @@ Each step prints PASS/FAIL with its duration and the run stops at the first fail
 - Python 3.12 refusal test skipped → `uv python install 3.12`.
 
 ## Verification status
-Commands above were run on Linux x86_64 (the Alpine one too). macOS, Windows and Linux arm64 glibc passed in [CI run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063). The arm64 musl job has not passed yet. Timed walkthrough by a newcomer (SC-007): not yet done.
+Commands above were run on Linux x86_64 (the Alpine one too). macOS, Windows and Linux arm64 (glibc) passed in [CI run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063). Both musl jobs passed in a later run. Timed walkthrough by a newcomer (SC-007): deferred, not yet done.
