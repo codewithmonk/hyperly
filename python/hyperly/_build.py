@@ -5,7 +5,7 @@ from __future__ import annotations
 import json as _json
 import re
 from collections.abc import Mapping, Sequence
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, unquote_plus, urlencode
 
 from hyperly import _native
 from hyperly._config import UNSET, invalid
@@ -40,7 +40,9 @@ def encoding_error(detail: str) -> _native.EncodingError:
     return e
 
 
-def encode_body(content: object, text: object, json: object, data: object) -> tuple[bytes | None, str | None]:
+def encode_body(
+    content: object, text: object, json: object, data: object, list_style: str = "repeat"
+) -> tuple[bytes | None, str | None]:
     """(body, default content type). At most one source; `json=None` is the JSON value null."""
     given = [content is not None and content is not UNSET, text is not None and text is not UNSET,
              json is not UNSET, data is not None and data is not UNSET]
@@ -61,34 +63,74 @@ def encode_body(content: object, text: object, json: object, data: object) -> tu
         if given[3]:
             if not isinstance(data, Mapping):
                 raise encoding_error("data must be a mapping of form fields")
-            pairs = []
-            for key, value in data.items():
-                if not isinstance(key, str) or not isinstance(value, str | int | float):
-                    raise encoding_error("form keys must be str and values str or numbers")
-                pairs.append((key, str(value)))
+            pairs = [pair for key, value in data.items() for pair in _flatten(_key(key), value, list_style)]
             return urlencode(pairs).encode(), "application/x-www-form-urlencoded"
-    except (TypeError, ValueError, RecursionError):  # includes UnicodeEncodeError
+    except (TypeError, ValueError, RecursionError, _native.InvalidRequestError) as e:  # includes UnicodeEncodeError
+        if isinstance(e, _native.EncodingError):
+            raise
         # `from None`: the original message can quote the caller's data
         raise encoding_error("the body could not be encoded") from None
     return None, None
 
 
-type HeaderInput = Mapping[str, str | Sequence[str]]
+def _key(key: object) -> str:
+    if not isinstance(key, str):
+        raise invalid("parameter names must be str")
+    return key
 
 
-def encode_headers(headers: object, content_type: str | None) -> list[tuple[str, bytes]]:
-    pairs: list[tuple[str, bytes]] = []
-    if headers is not None:
-        if not isinstance(headers, Mapping):
-            raise invalid("headers must be a mapping")
-        for name, value in headers.items():
-            for item in [value] if isinstance(value, str) else value:
-                if not isinstance(name, str) or not isinstance(item, str):
-                    raise invalid("header names and values must be str")
-                try:
-                    pairs.append((name, item.encode("latin-1")))
-                except UnicodeEncodeError:
-                    raise invalid("header value is not encodable as Latin-1") from None
-    if content_type is not None and not any(n.lower() == "content-type" for n, _ in pairs):
-        pairs.append(("content-type", content_type.encode()))
-    return pairs
+def _flatten(key: str, value: object, style: str) -> list[tuple[str, str]]:
+    """One parameter as (name, value) pairs. `None` and empty containers give nothing."""
+    if value is None:
+        return []
+    if isinstance(value, bool):  # before int: bool is a subclass
+        return [(key, "true" if value else "false")]
+    if isinstance(value, str | int | float):
+        return [(key, str(value))]
+    if isinstance(value, Mapping):
+        return [p for k, v in value.items() for p in _flatten(f"{key}[{_key(k)}]", v, style)]
+    if isinstance(value, list | tuple):
+        items = [v for v in value if v is not None]
+        pairs = []
+        for i, item in enumerate(items):
+            name = key if style == "repeat" else f"{key}[]" if style == "brackets" else f"{key}[{i}]"
+            pairs += _flatten(name, item, style)
+        return pairs
+    raise invalid(f"unsupported parameter value type: {type(value).__name__}")
+
+
+def _top(name: str) -> str:
+    """The parameter a query name belongs to: `f[x][]` is part of `f`."""
+    return name.split("[", 1)[0]
+
+
+def add_query(url: str, client: Mapping[str, object], request: object, style: str) -> str:
+    """Merge by parameter: client < query already in the URL < request. `None` in the request removes."""
+    if request is not None and not isinstance(request, Mapping):
+        raise invalid("params must be a mapping")
+    request = dict(request or {})
+    if not client and not request:
+        return url  # leave the caller's query exactly as written
+    url, hash_, fragment = url.partition("#")
+    url, _, query = url.partition("?")
+    replaced = {_top(_key(k)) for k in request}
+    existing = [part for part in query.split("&") if part]
+    kept = [part for part in existing if _top(unquote_plus(part.partition("=")[0])) not in replaced]
+    in_url = {_top(unquote_plus(part.partition("=")[0])) for part in existing}
+
+    def encode(params: Mapping[str, object], skip: set[str]) -> list[str]:
+        try:
+            return [
+                f"{quote_plus(name)}={quote_plus(value)}"
+                for key, raw in params.items()
+                if _top(_key(key)) not in skip
+                for name, value in _flatten(key, raw, style)
+            ]
+        except (ValueError, RecursionError):
+            raise invalid("a parameter could not be encoded") from None
+
+    parts = encode(client, in_url | replaced) + kept + encode(request, set())
+    return url + ("?" + "&".join(parts) if parts else "") + hash_ + fragment
+
+
+type HeaderInput = Mapping[str, str | Sequence[str] | None]

@@ -31,6 +31,8 @@ class Engine:
         method: str,
         url: str,
         headers: list[tuple[str, bytes]],
+        scoped_headers: list[tuple[str, bytes]],
+        scope_url: str | None,
         body: bytes | None,
         timeout: float | None,
     ) -> ResponseHandle: ...
@@ -39,6 +41,8 @@ class Engine:
         method: str,
         url: str,
         headers: list[tuple[str, bytes]],
+        scoped_headers: list[tuple[str, bytes]],
+        scope_url: str | None,
         body: bytes | None,
         timeout: float | None,
     ) -> Awaitable[ResponseHandle]: ...

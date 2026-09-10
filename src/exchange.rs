@@ -1,5 +1,5 @@
 use crate::error::{map_reqwest_error, EngineError, Kind};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION};
 use reqwest::{Method, Url};
 use std::time::Duration;
 
@@ -7,6 +7,9 @@ pub struct SendSpec {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, Vec<u8>)>,
+    /// Client credential headers: sent only to `scope_url`'s origin (everywhere without one).
+    pub scoped_headers: Vec<(String, Vec<u8>)>,
+    pub scope_url: Option<String>,
     pub body: Option<Vec<u8>>,
     pub timeout: Option<f64>,
 }
@@ -36,6 +39,10 @@ pub fn parse_url(url: &str) -> Result<(Url, String), EngineError> {
 }
 
 /// Details never echo the offending value: header values may be secrets.
+pub fn same_origin(url: &Url, scope: Option<&str>) -> bool {
+    scope.is_none_or(|s| Url::parse(s).is_ok_and(|s| s.origin() == url.origin()))
+}
+
 fn header_map(headers: &[(String, Vec<u8>)]) -> Result<HeaderMap, EngineError> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for (name, value) in headers {
@@ -57,8 +64,15 @@ pub async fn send(
     let method = Method::from_bytes(spec.method.as_bytes())
         .map_err(|_| EngineError::invalid("invalid method"))?;
     let headers = header_map(&spec.headers)?;
+    let mut scoped = header_map(&spec.scoped_headers)?;
+    if !same_origin(&url, spec.scope_url.as_deref()) {
+        scoped.clear();
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        scoped.remove(AUTHORIZATION); // credentials in the URL are the more specific ones
+    }
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
-    let mut request = client.request(method, url).headers(headers);
+    let mut request = client.request(method, url).headers(scoped).headers(headers);
     if let Some(body) = spec.body {
         request = request.body(body);
     }
@@ -112,6 +126,8 @@ mod tests {
             method: method.into(),
             url: "http://127.0.0.1:1/".into(),
             headers: vec![(header.0.into(), header.1.to_vec())],
+            scoped_headers: vec![],
+            scope_url: None,
             body: None,
             timeout: None,
         }
@@ -128,6 +144,22 @@ mod tests {
             assert_eq!(parse_url(bad).unwrap_err().kind, Kind::Invalid, "{bad}");
         }
         assert_eq!(parse_url("https://u:p@h.test/a?b=c").unwrap().1, "h.test");
+    }
+
+    #[test]
+    fn origin_is_scheme_host_and_port() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let base = Some("https://h.test/api");
+        assert!(same_origin(&u("https://H.test:443/other"), base));
+        for other in [
+            "http://h.test/",
+            "https://h.test:8443/",
+            "https://sub.h.test/",
+        ] {
+            assert!(!same_origin(&u(other), base), "{other}");
+        }
+        assert!(same_origin(&u("http://anything.test/"), None));
+        assert!(!same_origin(&u("https://h.test/"), Some("not a url")));
     }
 
     #[test]

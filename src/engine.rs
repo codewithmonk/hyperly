@@ -104,6 +104,9 @@ impl Engine {
 
 #[pymethods]
 impl Engine {
+    // the private engine contract passes primitives positionally
+    #![allow(clippy::too_many_arguments)]
+
     #[new]
     fn new() -> PyResult<Self> {
         let c = build_client().map_err(|_| {
@@ -120,6 +123,8 @@ impl Engine {
         method: String,
         url: String,
         headers: Headers,
+        scoped_headers: Headers,
+        scope_url: Option<String>,
         body: Option<Vec<u8>>,
         timeout: Option<f64>,
     ) -> PyResult<ResponseHandle> {
@@ -128,6 +133,8 @@ impl Engine {
             method,
             url,
             headers,
+            scoped_headers,
+            scope_url,
             body,
             timeout,
         };
@@ -142,6 +149,8 @@ impl Engine {
         method: String,
         url: String,
         headers: Headers,
+        scoped_headers: Headers,
+        scope_url: Option<String>,
         body: Option<Vec<u8>>,
         timeout: Option<f64>,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -150,6 +159,8 @@ impl Engine {
             method,
             url,
             headers,
+            scoped_headers,
+            scope_url,
             body,
             timeout,
         };

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from types import TracebackType
 from typing import Self, TypedDict, Unpack
 
 from hyperly import _config, _native
-from hyperly._build import HeaderInput, build_url, encode_body, encode_headers
-from hyperly._config import UNSET, invalid
+from hyperly._build import HeaderInput, add_query, build_url, encode_body
+from hyperly._config import UNSET, Settings, invalid
 from hyperly._models import Headers, Response
 
 DEFAULT_TIMEOUT = 30.0
@@ -36,6 +36,9 @@ def _validated_args(timeout: float, max_body_size: int) -> tuple[float, int]:
 
 class RequestOptions(TypedDict, total=False):
     headers: HeaderInput | None
+    params: Mapping[str, object] | None
+    list_style: str
+    sensitive_headers: Collection[str]
     content: bytes | None
     text: str | None
     json: object
@@ -44,34 +47,55 @@ class RequestOptions(TypedDict, total=False):
     max_body_size: int
 
 
-type _Prepared = tuple[tuple[str, str, list[tuple[str, bytes]], bytes | None, float], int]
+type _Headers = list[tuple[str, bytes]]
+type _Prepared = tuple[tuple[str, str, _Headers, _Headers, str | None, bytes | None, float], int]
 
 
-def _prepare(base: str | None, method: object, url: object, options: RequestOptions) -> _Prepared:
+def _prepare(settings: Settings, method: object, url: object, options: RequestOptions) -> _Prepared:
     """(engine send arguments, body limit). Raises before any network activity."""
     unknown = options.keys() - RequestOptions.__annotations__.keys()
     if unknown:
         raise TypeError(f"unexpected keyword argument {min(unknown)!r}")
     if not isinstance(method, str):
         raise invalid("method must be a str")
-    full = build_url(base, url)
+    style = _config.list_style(options.get("list_style", settings.list_style))
+    full = add_query(build_url(settings.base_url, url), settings.params, options.get("params"), style)
     timeout, max_body_size = _validated_args(
         options.get("timeout", DEFAULT_TIMEOUT), options.get("max_body_size", DEFAULT_MAX_BODY_SIZE)
     )
     body, content_type = encode_body(
-        options.get("content"), options.get("text"), options.get("json", UNSET), options.get("data")
+        options.get("content"), options.get("text"), options.get("json", UNSET), options.get("data"), style
     )
-    headers = encode_headers(options.get("headers"), content_type)
-    return (method, full, headers, body, timeout), max_body_size
+    sensitive = settings.sensitive | _config.sensitive_headers(options.get("sensitive_headers", ()))
+    headers, scoped = _config.merge_headers(
+        settings.headers, _config.header_items(options.get("headers")), sensitive
+    )
+    if content_type is not None and not any(n.lower() == "content-type" for n, _ in headers + scoped):
+        headers.append(("content-type", content_type.encode()))
+    return (method, full, headers, scoped, settings.base_url, body, timeout), max_body_size
+
+
+def _settings(*args: object) -> Settings:
+    settings = _config.settings(*args)
+    add_query("", settings.params, None, settings.list_style)  # reject bad client params now, not per request
+    return settings
 
 
 class Client:
-    def __init__(self, *, base_url: str | None = None) -> None:
-        self._base_url = _config.base_url(base_url)
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        headers: HeaderInput | None = None,
+        params: Mapping[str, object] | None = None,
+        list_style: str = "repeat",
+        sensitive_headers: Collection[str] = (),
+    ) -> None:
+        self._settings = _settings(base_url, headers, params, list_style, sensitive_headers)
         self._engine = _native.Engine()
 
     def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
-        args, max_body_size = _prepare(self._base_url, method, url, options)
+        args, max_body_size = _prepare(self._settings, method, url, options)
         handle = self._engine.send_blocking(*args)
         try:
             return Response(handle.status, Headers(handle.headers), handle.read_all(max_body_size))
@@ -115,12 +139,20 @@ class Client:
 
 
 class AsyncClient:
-    def __init__(self, *, base_url: str | None = None) -> None:
-        self._base_url = _config.base_url(base_url)
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        headers: HeaderInput | None = None,
+        params: Mapping[str, object] | None = None,
+        list_style: str = "repeat",
+        sensitive_headers: Collection[str] = (),
+    ) -> None:
+        self._settings = _settings(base_url, headers, params, list_style, sensitive_headers)
         self._engine = _native.Engine()
 
     async def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
-        args, max_body_size = _prepare(self._base_url, method, url, options)
+        args, max_body_size = _prepare(self._settings, method, url, options)
         handle = await self._engine.send_async(*args)
         try:
             return Response(handle.status, Headers(handle.headers), await handle.read_all_async(max_body_size))
