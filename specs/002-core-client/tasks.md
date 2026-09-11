@@ -233,7 +233,7 @@ Only the shared send path and a test server that can see requests. Everything el
 - [X] T080 [P] Add the quickstart example as a test, in 10 lines or fewer (SC-001). File: `tests/integration/test_quickstart.py`, `specs/002-core-client/quickstart.md`. Accept: `uv run pytest tests/integration/test_quickstart.py` passes
 - [X] T081 Run the full pipeline and walk quickstart.md's story table. File: `specs/002-core-client/quickstart.md`. Accept: `uv run python scripts/pipeline.py` passes and every row of the table has a passing test.
 - [X] T082 Investigate the intermittent 001 event-loop gap on macOS (146 ms against 50 ms on arm64, Python 3.15) and fix it or record an explicit exception. File: `specs/002-core-client/research.md`. Accept: research.md states the cause and fix, or the exception and its owner's approval.
-- [ ] T083 Run the full CI matrix on the branch (needs the owner's approval to push). File: `.github/workflows/ci.yml`. Accept: every job is green, macOS included; failures are fixed or recorded in research.md.
+- [x] T083 Run the full CI matrix on the branch (needs the owner's approval to push). File: `.github/workflows/ci.yml`. Accept: every job is green, macOS included; failures are fixed or recorded in research.md.
 
 ---
 
