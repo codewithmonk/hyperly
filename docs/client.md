@@ -183,7 +183,7 @@ A value you set applies to both. Time you spend between pieces does not count to
 Memory stays flat for plain and gzip streams (tested with 1 GiB). A zstd stream built with a very large window can need up to 128 MiB.
 
 ## Connections and closing
-Connections are reused. These are set on the client only:
+Connections are reused. A request that starts just before the previous connection is back in the pool can open a spare connection, which is then kept too, so there can be a few more connections than requests in progress. These are set on the client only:
 
 | Setting | Default | Meaning |
 |---|---|---|
