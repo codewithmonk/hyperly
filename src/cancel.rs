@@ -97,10 +97,6 @@ impl Token {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the engine uses it from the next phase (T012)")
-)]
 pub enum Raced<T> {
     Done(T),
     Cancelled,
@@ -108,10 +104,6 @@ pub enum Raced<T> {
 
 /// Runs `fut` unless the token is cancelled first. The token is polled first, so when both are
 /// ready the cancellation wins, and the loser is dropped (research 11).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the engine uses it from the next phase (T012)")
-)]
 pub async fn race<F: Future>(token: Option<&CancellationToken>, fut: F) -> Raced<F::Output> {
     let Some(token) = token else {
         return Raced::Done(fut.await);

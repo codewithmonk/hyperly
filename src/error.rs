@@ -84,13 +84,6 @@ pub enum Kind {
     Redirect,
     Closed,
     /// The request's cancel token fired. The message never carries the reason (FR-012).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the engine constructs it from the next phase (T012)"
-        )
-    )]
     Cancelled,
     /// Misuse with no class of its own, such as a client carried across `fork`.
     Misuse,

@@ -1,3 +1,4 @@
+use crate::cancel::{race, Raced, Token};
 use crate::error::{map_body_error, EngineError, Kind};
 use crate::exchange::{
     pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
@@ -362,6 +363,7 @@ impl Engine {
         body: Option<PyBackedBytes>,
         limits: Limits,
         redirects: Redirects,
+        token: Option<PyRef<'py, Token>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -375,10 +377,15 @@ impl Engine {
             redirects: policy(redirects),
         };
         let slots = Arc::clone(&self.slots);
+        let token = token.map(|t| t.inner().clone());
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            send(&clients, slots, spec)
-                .await
-                .map(ResponseHandle::new)
+            // Dropping the losing future abandons every wait inside it (slot, connect, hops,
+            // headers) and frees the slot at once (FR-008).
+            let sent = match race(token.as_ref(), send(&clients, slots, spec)).await {
+                Raced::Done(sent) => sent,
+                Raced::Cancelled => Err(EngineError::new(Kind::Cancelled, None, "cancelled")),
+            };
+            sent.map(ResponseHandle::new)
                 .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
         })
     }
