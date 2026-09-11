@@ -1,12 +1,13 @@
-use crate::error::{EngineError, Kind};
+use crate::error::{map_body_error, EngineError, Kind};
 use crate::exchange::{
-    build_clients, pairs, read_all, reason, send, Clients, Limits, SendSpec, Sent,
+    build_clients, pairs, read_all, read_chunk, reason, send, Clients, Limits, SendSpec, Sent,
 };
 use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -52,7 +53,16 @@ pub struct ResponseHandle {
     bodiless: bool,
     receive: Option<Duration>,
     deadline: Option<Instant>,
+    stream: Arc<Stream>,
+}
+
+/// The unread body. Shared with the future of an async read, which outlives the call.
+struct Stream {
     response: Mutex<Option<reqwest::Response>>,
+    closed: AtomicBool,
+    read: AtomicU64,
+    /// An error met while filling a batch, delivered on the next read.
+    failed: Mutex<Option<EngineError>>,
 }
 
 impl ResponseHandle {
@@ -73,12 +83,27 @@ impl ResponseHandle {
             bodiless,
             receive: sent.receive,
             deadline: sent.deadline,
-            response: Mutex::new(Some(sent.response)),
+            stream: Arc::new(Stream {
+                response: Mutex::new(Some(sent.response)),
+                closed: AtomicBool::new(false),
+                read: AtomicU64::new(0),
+                failed: Mutex::new(None),
+            }),
         }
     }
 
+    fn next(&self) -> Result<Option<reqwest::Response>, EngineError> {
+        if self.bodiless {
+            return Ok(None);
+        }
+        if let Some(e) = self.stream.failed.lock().unwrap().take() {
+            return Err(e);
+        }
+        Ok(self.stream.response.lock().unwrap().take())
+    }
+
     fn take(&self) -> Result<reqwest::Response, EngineError> {
-        self.response.lock().unwrap().take().ok_or_else(|| {
+        self.stream.response.lock().unwrap().take().ok_or_else(|| {
             EngineError::new(
                 Kind::Closed,
                 Some(&self.host),
@@ -128,9 +153,101 @@ impl ResponseHandle {
         })
     }
 
-    fn close(&self) {
-        self.response.lock().unwrap().take();
+    /// The next piece, or `None` at the end. `max_total` bounds all pieces together.
+    fn read_chunk<'py>(
+        &self,
+        py: Python<'py>,
+        max_total: Option<u64>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some(response) = self.next().map_err(|e| e.into_pyerr(py))? else {
+            return Ok(None);
+        };
+        let (stream, receive, deadline) = (&self.stream, self.receive, self.deadline);
+        let piece = py.detach(|| {
+            runtime().block_on(piece(
+                stream, response, &self.host, max_total, receive, deadline,
+            ))
+        });
+        piece
+            .map(|p| p.map(|b| PyBytes::new(py, &b)))
+            .map_err(|e| e.into_pyerr(py))
     }
+
+    fn read_chunk_async<'py>(
+        &self,
+        py: Python<'py>,
+        max_total: Option<u64>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let response = self.next().map_err(|e| e.into_pyerr(py))?;
+        let (stream, receive, deadline) = (Arc::clone(&self.stream), self.receive, self.deadline);
+        let host = self.host.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = match response {
+                Some(r) => piece(&stream, r, &host, max_total, receive, deadline).await,
+                None => Ok(None),
+            };
+            Python::attach(|py| {
+                result
+                    .map(|p| p.map(|b| PyBytes::new(py, &b).unbind()))
+                    .map_err(|e| e.into_pyerr(py))
+            })
+        })
+    }
+
+    fn close(&self) {
+        self.stream.closed.store(true, SeqCst);
+        self.stream.response.lock().unwrap().take();
+    }
+}
+
+/// Decompressors hand out 4 KiB at a time; without batching, each would cost a call from Python.
+const BATCH: usize = 64 * 1024;
+
+/// One read; the response goes back unless it ended, failed, or was closed meanwhile.
+async fn piece(
+    stream: &Stream,
+    mut response: reqwest::Response,
+    host: &str,
+    max_total: Option<u64>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) -> Result<Option<bytes::Bytes>, EngineError> {
+    let Some(first) = read_chunk(&mut response, host, receive, deadline).await? else {
+        return Ok(None);
+    };
+    let mut ended = false;
+    let chunk = if first.len() >= BATCH {
+        first
+    } else {
+        let mut batch = first.to_vec();
+        // Add only what is ready now: a zero timeout polls once and never waits.
+        while batch.len() < BATCH && !ended {
+            match tokio::time::timeout(Duration::ZERO, response.chunk()).await {
+                Err(_) => break,
+                Ok(Ok(Some(more))) => batch.extend_from_slice(&more),
+                Ok(Ok(None)) => ended = true,
+                Ok(Err(e)) => {
+                    *stream.failed.lock().unwrap() = Some(map_body_error(&e, host));
+                    ended = true;
+                }
+            }
+        }
+        batch.into()
+    };
+    let length = chunk.len() as u64;
+    let total = stream.read.fetch_add(length, SeqCst) + length;
+    if max_total.is_some_and(|max| total > max) {
+        return Err(EngineError::new(
+            Kind::TooLarge,
+            Some(host),
+            "body exceeds max_body_size",
+        ));
+    }
+    let mut slot = stream.response.lock().unwrap();
+    if !ended && !stream.closed.load(SeqCst) {
+        *slot = Some(response);
+    }
+    Ok(Some(chunk))
 }
 
 impl Engine {

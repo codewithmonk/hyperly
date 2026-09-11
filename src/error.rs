@@ -16,6 +16,7 @@ create_exception!(hyperly, ConnectError, TransportError);
 create_exception!(hyperly, TlsError, ConnectError);
 create_exception!(hyperly, StatusError, HyperlyError);
 create_exception!(hyperly, RedirectError, HyperlyError);
+create_exception!(hyperly, StreamError, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -228,6 +229,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("TlsError", py.get_type::<TlsError>())?;
     m.add("StatusError", py.get_type::<StatusError>())?;
     m.add("RedirectError", py.get_type::<RedirectError>())?;
+    m.add("StreamError", py.get_type::<StreamError>())?;
     // Defaults for every error; the client fills them in where a request or response exists.
     let base = py.get_type::<HyperlyError>();
     base.setattr("request", py.None())?;
