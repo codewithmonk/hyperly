@@ -23,6 +23,7 @@ class Route:
     generated_size: int | None = None  # body of this many bytes, generated on the fly
     hang: bool = False  # after the (partial) body, keep the connection open and send nothing
     trickle: float = 0.0  # seconds between body bytes
+    drop_after: bool = False  # close a kept-alive connection after replying, without announcing it
 
 
 @dataclass
@@ -50,6 +51,8 @@ class TestServer:
         self.recorded: list[Recorded] = []
         self.keep_alive = keep_alive
         self.connections = 0
+        self.active = 0  # requests received and not yet answered
+        self.peak = 0
         self.sent: dict[str, int] = {}  # body bytes written per path
         self._ssl = ssl_context
         self._stop = threading.Event()
@@ -121,10 +124,17 @@ class TestServer:
                 if r.silent:
                     conn.recv(1)  # returns as soon as the client hangs up
                     return
-                if r.delay:
-                    time.sleep(r.delay)
+                with self._lock:
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                try:
+                    if r.delay:
+                        time.sleep(r.delay)
+                finally:
+                    with self._lock:
+                        self.active -= 1  # before replying: the client may free its slot at once
                 self._respond(conn, request, r)
-                if not self.keep_alive or r.truncate_after is not None or r.declared_length is not None:
+                if not self.keep_alive or r.drop_after or r.truncate_after is not None or r.declared_length is not None:
                     return
         except (OSError, ssl.SSLError):
             pass

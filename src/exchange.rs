@@ -9,6 +9,7 @@ use reqwest::{Method, Url};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout_at, Instant};
 
 pub struct SendSpec {
@@ -34,13 +35,18 @@ pub struct Clients {
     raw: reqwest::Client,
 }
 
-pub fn build_clients() -> Result<Clients, reqwest::Error> {
+pub struct Pool {
+    pub max_idle_per_host: usize,
+    pub idle_timeout: Option<Duration>,
+}
+
+pub fn build_clients(pool: &Pool) -> Result<Clients, reqwest::Error> {
     let builder = || {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .pool_max_idle_per_host(16)
-            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(pool.max_idle_per_host)
+            .pool_idle_timeout(pool.idle_timeout)
             .connector_layer(ConnectLimit)
     };
     Ok(Clients {
@@ -58,6 +64,8 @@ pub fn build_clients() -> Result<Clients, reqwest::Error> {
 #[derive(Debug)]
 pub struct Sent {
     pub response: reqwest::Response,
+    /// Held until the body is finished with.
+    pub slot: OwnedSemaphorePermit,
     pub host: String,
     /// The original request; later hops may differ.
     pub method: String,
@@ -167,7 +175,35 @@ async fn limited<T>(
 }
 
 /// One request, one response head; the body is left unread.
-pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError> {
+/// Waits for a free request slot. The wait counts toward the connect limit and the deadline.
+async fn slot(
+    slots: Arc<Semaphore>,
+    connect: Option<Duration>,
+    deadline: Option<Instant>,
+    host: &str,
+) -> Result<OwnedSemaphorePermit, EngineError> {
+    let by_connect = connect.map(|limit| Instant::now() + limit);
+    let (until, kind, detail) = match (by_connect, deadline) {
+        (Some(c), Some(d)) if c < d => (Some(c), Kind::ConnectTimeout, "no free request slot"),
+        (_, Some(d)) => (Some(d), Kind::Deadline, "total deadline exceeded"),
+        (c, None) => (c, Kind::ConnectTimeout, "no free request slot"),
+    };
+    let wait = slots.acquire_owned();
+    let permit = match until {
+        Some(at) => timeout_at(at, wait)
+            .await
+            .map_err(|_| EngineError::new(kind, Some(host), detail))?,
+        None => wait.await,
+    };
+    // the semaphore is closed with the client
+    permit.map_err(|_| EngineError::new(Kind::Closed, Some(host), "client is closed"))
+}
+
+pub async fn send(
+    clients: &Clients,
+    slots: Arc<Semaphore>,
+    spec: SendSpec,
+) -> Result<Sent, EngineError> {
     let (url, host) = parse_url(&spec.url)?;
     let method = Method::from_bytes(spec.method.as_bytes())
         .map_err(|_| EngineError::invalid("invalid method"))?;
@@ -186,6 +222,10 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
         duration(receive)?,
     );
     let deadline = duration(total)?.map(|d| Instant::now() + d);
+    let waiting = Instant::now();
+    let permit = slot(slots, connect, deadline, &host).await?;
+    // The first hop's connect limit is what the wait for a slot left over.
+    let mut hop_connect = connect.map(|limit| limit.saturating_sub(waiting.elapsed()));
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
     let first = clients
         .decoding
@@ -222,7 +262,7 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
                 reqwest::Body::wrap(tracked)
             });
         }
-        let connecting = Connecting::new(connect);
+        let connecting = Connecting::new(std::mem::replace(&mut hop_connect, connect));
         let exchange = CONNECTING.scope(Arc::clone(&connecting), client.execute(request));
         let mut response = limited(
             exchange,
@@ -240,6 +280,7 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
         if !policy.follow || !is_redirect(status) {
             return Ok(Sent {
                 response,
+                slot: permit,
                 host,
                 method: original.0,
                 url: original.1,
@@ -390,9 +431,31 @@ mod tests {
         }
     }
 
+    fn pool() -> Pool {
+        Pool {
+            max_idle_per_host: 1,
+            idle_timeout: None,
+        }
+    }
+
+    #[test]
+    fn a_slot_is_released_on_drop_and_refused_after_close() {
+        let slots = Arc::new(Semaphore::new(1));
+        let take = |limit_ms| {
+            let limit = Some(Duration::from_millis(limit_ms));
+            runtime().block_on(slot(Arc::clone(&slots), limit, None, "h"))
+        };
+        let held = take(100).unwrap();
+        assert_eq!(take(20).unwrap_err().kind, Kind::ConnectTimeout);
+        drop(held);
+        drop(take(100).unwrap());
+        slots.close();
+        assert_eq!(take(100).unwrap_err().kind, Kind::Closed);
+    }
+
     #[test]
     fn build_clients_succeeds() {
-        build_clients().unwrap();
+        build_clients(&pool()).unwrap();
     }
 
     #[test]
@@ -421,7 +484,7 @@ mod tests {
 
     #[test]
     fn bad_method_or_header_is_refused_before_io() {
-        let clients = build_clients().unwrap();
+        let clients = build_clients(&pool()).unwrap();
         for bad in [
             spec("", ("x", b"1")),
             spec("GE T", ("x", b"1")),
@@ -429,7 +492,8 @@ mod tests {
             spec("GET", ("x", b"secret\r\nInjected: 1")),
         ] {
             // Port 1 is closed: reaching the network would give a Connect error instead.
-            let e = runtime().block_on(send(&clients, bad)).unwrap_err();
+            let slots = Arc::new(Semaphore::new(1));
+            let e = runtime().block_on(send(&clients, slots, bad)).unwrap_err();
             assert_eq!(e.kind, Kind::Invalid);
             assert!(!e.message.contains("secret"));
         }

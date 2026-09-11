@@ -9,9 +9,10 @@ Reference: Dio. Status values: `done`, `partial`, `none`.
 | Request bodies | `content=`, `text=`, `json=`, `data=` | partial | done | `tests/integration/test_bodies.py` | four arguments instead of one `data` object; no multipart |
 | Default and per-request headers | `headers=` | done | done | `tests/unit/test_merge.py`, `tests/integration/test_headers_wire.py` | client credential headers stay on the base URL's origin |
 | Query parameters | `params=`, `list_style=` | done | done | `tests/unit/test_query.py` | three list styles, no custom encoder yet; spaces become `+` |
-| Base options | `Client(...)` keyword arguments | partial | done | `tests/unit/test_merge.py` | pool settings still to come |
+| Base options | `Client(...)` keyword arguments | done | done | `tests/unit/test_merge.py` | |
 | Timeouts | `timeout=`, `connect_timeout=`, `send_timeout=`, `receive_timeout=` | done | done | `tests/integration/test_timeouts.py` | adds a total deadline; the send limit cannot see buffered data |
 | Redirects | `follow_redirects=`, `max_redirects=`, `response.history` | done | done | `tests/integration/test_redirects.py`, `test_redirect_security.py` | credentials never cross origins and https to http is refused unless allowed; 307/308 resend the body |
+| Connection pool and close | `max_requests=`, `max_idle_per_host=`, `idle_timeout=`, `reuse_connections=`, `close()` | done | done | `tests/integration/test_pool.py`, `test_close.py` | the cap counts requests, not sockets |
 | Response object | `Response`, `Request` | partial | done | `tests/integration/test_response.py`, `test_a11_empty_bodies.py` | no `extra` or cookies |
 | Response types | `response_type=` json, text, bytes, stream | done | done | `test_response.py` | a bad JSON body fails when read, not at request time |
 | Streaming | `client.stream()`, `iter_bytes`, `iter_text`, `iter_lines` | done | done | `tests/integration/test_streaming.py`, `test_stream_memory.py` | no size cap or total deadline by default |

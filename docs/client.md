@@ -111,6 +111,7 @@ HyperlyError
 ├── StatusError
 ├── RedirectError              carries `history`
 ├── StreamError                reading a stream twice or after closing
+├── ClientClosedError
 └── TransportError
     ├── DnsError
     ├── ConnectError
@@ -180,6 +181,22 @@ Defaults differ from buffered requests, because streams can be long:
 A value you set applies to both. Time you spend between pieces does not count toward `receive_timeout`. With a status rule, a rejected status raises on entering the block, with the error body read (up to 64 MiB). `raise_for_status()` inside the block reads nothing.
 
 Memory stays flat for plain and gzip streams (tested with 1 GiB). A zstd stream built with a very large window can need up to 128 MiB.
+
+## Connections and closing
+Connections are reused. These are set on the client only:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `max_requests` | 100 | requests in progress at once, across all hosts; others wait |
+| `max_idle_per_host` | 16 | idle connections kept per host |
+| `idle_timeout` | 30 s | how long an idle connection is kept (`None`: no expiry) |
+| `reuse_connections` | `True` | `False` opens a new connection every time |
+
+A request holds its slot until its body is read, or, for a stream, until it is closed or read to the end; redirect hops share it. Waiting for a slot counts toward `connect_timeout` and `timeout`. **If you turn both off and every slot is held by an open stream, further requests wait forever.** The number of waiting requests is not capped.
+
+HEAD requests and requests with your own `Accept-Encoding` use a second set of connections, so the idle maximum applies to each set. A request that failed on a connection the server had just closed is not silently sent again if it may already have reached the server.
+
+`close()` / `aclose()` (or leaving `with` / `async with`) refuses new requests with `ClientClosedError`, fails those waiting for a slot at once, and lets requests and streams already in progress finish.
 
 ```python
 import hyperly

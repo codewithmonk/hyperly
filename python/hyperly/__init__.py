@@ -4,6 +4,7 @@ from hyperly._client import AsyncClient, Client
 from hyperly._models import Headers, Redirect, Request, Response
 from hyperly._native import (
     BodyTooLargeError,
+    ClientClosedError,
     ConnectError,
     ConnectTimeout,
     DeadlineExceeded,
@@ -28,6 +29,7 @@ __all__ = [
     "AsyncClient",
     "BodyTooLargeError",
     "Client",
+    "ClientClosedError",
     "ConnectError",
     "ConnectTimeout",
     "DeadlineExceeded",

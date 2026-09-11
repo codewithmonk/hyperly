@@ -17,6 +17,7 @@ create_exception!(hyperly, TlsError, ConnectError);
 create_exception!(hyperly, StatusError, HyperlyError);
 create_exception!(hyperly, RedirectError, HyperlyError);
 create_exception!(hyperly, StreamError, HyperlyError);
+create_exception!(hyperly, ClientClosedError, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -80,6 +81,8 @@ pub enum Kind {
     Decoding,
     Redirect,
     Closed,
+    /// Misuse with no class of its own, such as a client carried across `fork`.
+    Misuse,
 }
 
 /// Engine failure with no Python types, so the core is testable without an interpreter.
@@ -129,7 +132,8 @@ impl EngineError {
                 Kind::Transport => TransportError::type_object(py),
                 Kind::Decoding => DecodingError::type_object(py),
                 Kind::Redirect => RedirectError::type_object(py),
-                Kind::Closed => HyperlyError::type_object(py),
+                Kind::Closed => ClientClosedError::type_object(py),
+                Kind::Misuse => HyperlyError::type_object(py),
             };
             let e = ty.call1((&self.message,))?;
             e.setattr("category", cat)?;
@@ -162,7 +166,7 @@ fn category(kind: &Kind) -> &'static str {
         Kind::Transport => "transport",
         Kind::Decoding => "decoding",
         Kind::Redirect => "redirect",
-        Kind::Closed => "closed",
+        Kind::Closed | Kind::Misuse => "closed",
     }
 }
 
@@ -230,6 +234,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("StatusError", py.get_type::<StatusError>())?;
     m.add("RedirectError", py.get_type::<RedirectError>())?;
     m.add("StreamError", py.get_type::<StreamError>())?;
+    m.add("ClientClosedError", py.get_type::<ClientClosedError>())?;
     // Defaults for every error; the client fills them in where a request or response exists.
     let base = py.get_type::<HyperlyError>();
     base.setattr("request", py.None())?;

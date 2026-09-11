@@ -158,6 +158,22 @@ def max_redirects(value: object) -> int:
     return value
 
 
+def count(value: object, name: str, least: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= 2**31:
+        raise invalid(f"{name} must be an integer from {least} to 2**31")
+    return value
+
+
+def pool(max_requests: object, max_idle: object, idle_timeout: object, reuse: object) -> tuple[int, int, float | None]:
+    """The engine's constructor arguments."""
+    most = count(max_requests, "max_requests", 1)
+    idle = count(max_idle, "max_idle_per_host", 0)
+    expiry = timeout(idle_timeout, "idle_timeout")
+    if expiry is UNSET:
+        raise invalid("idle_timeout must be a number or None")
+    return most, idle if flag(reuse, "reuse_connections") else 0, expiry
+
+
 def sensitive_headers(value: object) -> frozenset[str]:
     if isinstance(value, str) or not isinstance(value, Iterable):
         raise invalid("sensitive_headers must be a collection of header names")
