@@ -41,6 +41,9 @@ pub struct Clients {
     pool: Pool,
     decoding: OnceLock<reqwest::Client>,
     raw: OnceLock<reqwest::Client>,
+    /// Test builds only: stands in for the system's name lookup.
+    #[cfg(test)]
+    resolver: Option<Arc<dyn reqwest::dns::Resolve>>,
 }
 
 impl Clients {
@@ -49,6 +52,8 @@ impl Clients {
             pool,
             decoding: OnceLock::new(),
             raw: OnceLock::new(),
+            #[cfg(test)]
+            resolver: None,
         }
     }
 
@@ -63,6 +68,10 @@ impl Clients {
             .pool_max_idle_per_host(self.pool.max_idle_per_host)
             .pool_idle_timeout(self.pool.idle_timeout)
             .connector_layer(ConnectLimit);
+        #[cfg(test)]
+        if let Some(resolver) = &self.resolver {
+            builder = builder.dns_resolver(Arc::clone(resolver));
+        }
         if as_sent {
             builder = builder.no_gzip().no_brotli().no_zstd().no_deflate();
         }
@@ -482,6 +491,87 @@ mod tests {
         drop(take(100).unwrap());
         slots.close();
         assert_eq!(take(100).unwrap_err().kind, Kind::Closed);
+    }
+
+    /// A name lookup that cannot be stopped, like the system's: it runs on a blocking thread
+    /// until the gate opens, whatever happens to the request that asked for it.
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        changed: std::sync::Condvar,
+        running: std::sync::atomic::AtomicUsize,
+    }
+
+    struct GateResolver(Arc<Gate>);
+
+    impl reqwest::dns::Resolve for GateResolver {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let gate = Arc::clone(&self.0);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    gate.running
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut open = gate.open.lock().unwrap();
+                    while !*open {
+                        open = gate.changed.wait(open).unwrap();
+                    }
+                    gate.running
+                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .await
+                .ok();
+                Err("lookup released".into())
+            })
+        }
+    }
+
+    #[test]
+    fn a_cancel_returns_the_call_and_the_slot_while_a_name_lookup_keeps_running() {
+        use crate::cancel::{race, Raced};
+        use std::sync::atomic::Ordering::SeqCst;
+        use tokio_util::sync::CancellationToken;
+
+        let gate = Arc::new(Gate {
+            open: std::sync::Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+            running: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut clients = Clients::new(pool());
+        clients.resolver = Some(Arc::new(GateResolver(Arc::clone(&gate))));
+        let slots = Arc::new(Semaphore::new(1));
+        let token = CancellationToken::new();
+        let mut request = spec("GET", ("x-a", b"1"));
+        request.url = "http://lookup.test/".into();
+
+        let (raced, took) = runtime().block_on(async {
+            let canceller = {
+                let (token, gate) = (token.clone(), Arc::clone(&gate));
+                tokio::spawn(async move {
+                    while gate.running.load(SeqCst) == 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    token.cancel(); // the lookup is under way
+                    Instant::now()
+                })
+            };
+            let raced = race(Some(&token), send(&clients, Arc::clone(&slots), request)).await;
+            let returned = Instant::now();
+            (
+                raced,
+                returned.saturating_duration_since(canceller.await.unwrap()),
+            )
+        });
+        assert!(matches!(raced, Raced::Cancelled));
+        assert!(took < Duration::from_millis(100), "returned after {took:?}");
+        assert_eq!(slots.available_permits(), 1, "the slot is free at once");
+        assert_eq!(gate.running.load(SeqCst), 1, "the lookup is still running");
+
+        *gate.open.lock().unwrap() = true;
+        gate.changed.notify_all();
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while gate.running.load(SeqCst) != 0 {
+            assert!(std::time::Instant::now() < until, "the lookup never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
