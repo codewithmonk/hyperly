@@ -8,7 +8,7 @@
 ## Phase 1: Setup
 
 - [X] T001 Add the `h2` dev dependency (`psutil` is already there) to `pyproject.toml` and `uv.lock`. Check: `uv run python -c "import h2"` succeeds; `uv run python scripts/pipeline.py --only lint-deny` still passes.
-- [ ] T002 [P] Point the public-names test at the 003 contract in `tests/packaging/test_public_names_match_contract.py` (it reads the 002 contract today). Do it in the same commit as T009. Check: before T009 it fails, listing `CancelToken` and `RequestCancelled` as missing from `__all__`.
+- [X] T002 [P] Point the public-names test at the 003 contract in `tests/packaging/test_public_names_match_contract.py` (it reads the 002 contract today). Do it in the same commit as T009. Check: before T009 it fails, listing `CancelToken` and `RequestCancelled` as missing from `__all__`.
 
 ## Phase 2: Foundational (blocks every story)
 
@@ -25,9 +25,9 @@
 **Goal**: `CancelToken` works; a pre-cancelled token never touches the network.
 **Independent test**: `uv run pytest tests/integration/test_cancel_token.py`
 
-- [ ] T008 [US1] Write `tests/integration/test_cancel_token.py`: state transitions of data-model `CancelToken.is_cancelled` and `CancelToken.reason` (first reason wins, `None` while live), `cancel` twice, `raise_if_cancelled`, no reset, `wait` (timeout and already-cancelled) and `wait_async`, no callback registration offered (FR-017), a non-token passed as `cancel_token` raising a request-construction error, cancel after the client is closed, a token never cancelled gives the same responses and errors as no token (US1 scenario 4, FR-019), and pre-cancelled calls (sync, async, stream, every verb, both clients) raising `RequestCancelled` with the server seeing zero connections. `raise_if_cancelled` raises `RequestCancelled` (FR-017). Check: fails with `AttributeError` before T009.
-- [ ] T009 [US1] Create `python/hyperly/_cancel.py` with `CancelToken` over `_native.Token` (reason kept on the Python object via `setdefault`, research 10), `raise_if_cancelled`, `wait`, `wait_async`; export in `python/hyperly/__init__.py` and `_native.pyi`. Check: the token-state tests in T008 pass.
-- [ ] T010 [US1] Accept `cancel_token` on every call of both clients in `python/hyperly/_client.py` and check it before any network work (FR-001, FR-005); reject anything that is not a `CancelToken` with a request-construction error. Check: the pre-cancelled and non-token tests in T008 pass and the server saw no connection.
+- [X] T008 [US1] Write `tests/integration/test_cancel_token.py`: state transitions of data-model `CancelToken.is_cancelled` and `CancelToken.reason` (first reason wins, `None` while live), `cancel` twice, `raise_if_cancelled`, no reset, `wait` (timeout and already-cancelled) and `wait_async`, no callback registration offered (FR-017), a non-token passed as `cancel_token` raising a request-construction error, cancel after the client is closed, a token never cancelled gives the same responses and errors as no token (US1 scenario 4, FR-019), and pre-cancelled calls (sync, async, stream, every verb, both clients) raising `RequestCancelled` with the server seeing zero connections. `raise_if_cancelled` raises `RequestCancelled` (FR-017). Check: fails with `AttributeError` before T009.
+- [X] T009 [US1] Create `python/hyperly/_cancel.py` with `CancelToken` over `_native.Token` (reason kept on the Python object via `setdefault`, research 10), `raise_if_cancelled`, `wait`, `wait_async`; export in `python/hyperly/__init__.py` and `_native.pyi`. Check: the token-state tests in T008 pass.
+- [X] T010 [US1] Accept `cancel_token` on every call of both clients in `python/hyperly/_client.py` and check it before any network work (FR-001, FR-005); reject anything that is not a `CancelToken` with a request-construction error. Check: the pre-cancelled and non-token tests in T008 pass and the server saw no connection.
 
 ## Phase 4: User Story 2 — Cancel an async request in flight (P1)
 

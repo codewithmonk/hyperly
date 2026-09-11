@@ -1,5 +1,6 @@
 from importlib.metadata import version
 
+from hyperly._cancel import CancelToken
 from hyperly._client import AsyncClient, Client
 from hyperly._models import Headers, Redirect, Request, Response
 from hyperly._native import (
@@ -15,6 +16,7 @@ from hyperly._native import (
     InvalidRequestError,
     ReceiveTimeout,
     RedirectError,
+    RequestCancelled,
     SendTimeout,
     StatusError,
     StreamError,
@@ -28,6 +30,7 @@ __version__ = version("hyperly")
 __all__ = [
     "AsyncClient",
     "BodyTooLargeError",
+    "CancelToken",
     "Client",
     "ClientClosedError",
     "ConnectError",
@@ -43,6 +46,7 @@ __all__ = [
     "Redirect",
     "RedirectError",
     "Request",
+    "RequestCancelled",
     "Response",
     "SendTimeout",
     "StatusError",

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from hyperly import _config, _native
 from hyperly._build import HeaderInput, add_query, build_url, encode_body
+from hyperly._cancel import CancelToken, cancelled_error
 from hyperly._config import UNSET, Settings, StatusRule, Unset, invalid
 from hyperly._models import (
     BodyStream,
@@ -55,6 +56,7 @@ class RequestOptions(TypedDict, total=False):
     max_redirects: int
     allow_https_downgrade: bool
     allow_cross_origin_auth: bool
+    cancel_token: CancelToken | None
 
 
 type _Headers = list[tuple[str, bytes]]
@@ -69,6 +71,7 @@ class _Call(NamedTuple):
     kind: str
     rule: StatusRule | None
     error_body: bool
+    token: CancelToken | None
 
 
 def _prepare(settings: Settings, method: object, url: object, options: RequestOptions) -> _Call:
@@ -107,8 +110,14 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
         ),
         sorted(sensitive),
     )
+    token = options.get("cancel_token")
+    if token is not None and not isinstance(token, CancelToken):
+        raise invalid("cancel_token must be a CancelToken or None")
     send = (method, full, headers, scoped, settings.base_url, body, limits, redirects)
-    return _Call(send, limit, kind, rule, error_body)
+    call = _Call(send, limit, kind, rule, error_body, token)
+    if token is not None and token.is_cancelled:  # FR-005: before any network activity
+        raise cancelled_error(token, _unsent(call), urlsplit(full).hostname)
+    return call
 
 
 def _settings(*args: object) -> Settings:
