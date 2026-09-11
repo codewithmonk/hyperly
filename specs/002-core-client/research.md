@@ -129,3 +129,13 @@ The four features add 16 crates, `zstd-sys` (C) among them; `cargo deny check` p
 - tower-http's decompressor yields 4 KiB pieces. Reading 1 GiB of gzip took about 52 s through one Python call each; the engine now batches whatever is already available up to 64 KiB (4.7 s).
 - SC-005 (under 32 MiB) is tested for plain and gzip bodies only. **Not guaranteed for zstd:** libzstd accepts windows up to 128 MiB and reqwest offers no setting to lower it. RFC 9659 limits HTTP zstd windows to 8 MiB, so a conforming server stays within budget.
 
+### The macOS event-loop gap (T082)
+Measured on Linux x86_64, Python 3.15, release build, with the heartbeat of `test_event_loop_large_body`:
+
+| Cause | Loop gap | Fix |
+|---|---|---|
+| `AsyncClient()` built its HTTP client on the caller's thread, loading the system trust store; story 3's second internal client doubled it | 16 ms, for any response size | internal clients are built on first use, on an engine thread: 1 ms |
+| the finished body was copied into `bytes` while holding the interpreter lock | about 15 ms per 32 MiB | bodies of 256 KiB or more are copied with the lock released |
+
+The 001 test creates its client inside the timed section, so it measured both. **Inference, not verified:** macOS loads its trust store far more slowly than Linux, which would explain 50 to 146 ms there. Only a macOS run can confirm it (T083). If it passes, the 100 ms allowance for `macos-15-intel` in `ci.yml` can go back to 50 ms.
+

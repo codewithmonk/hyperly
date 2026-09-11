@@ -52,6 +52,19 @@ async def test_no_leaks_after_1000_requests(
         await asyncio.gather(t, return_exceptions=True)
     for _ in range(50):  # abandoned, never closed
         Client().get(server.url("/ab"))
+    server.route("/hop", Route(status=302, headers=[("Location", "/there")]))
+    server.route("/no", Route(status=500, body=b"no"))
+    server.route("/big", Route(generated_size=4 * 1024 * 1024))
+    for _ in range(25):  # redirects, status errors, and streams closed early or just dropped
+        sync.get(server.url("/hop"))
+        with pytest.raises(HyperlyError):
+            sync.get(server.url("/no"), validate_status=lambda s: s < 400)
+        with sync.stream("GET", server.url("/big")) as r:
+            next(iter(r.iter_bytes()))
+        sync.get(server.url("/big"), response_type="stream")  # never closed
+        async with ac.stream("GET", server.url("/big")) as ar:
+            await anext(ar.aiter_bytes())
+        await ac.get(server.url("/big"), response_type="stream")  # never closed
     sync.close()
     await ac.aclose()
     gc.collect()

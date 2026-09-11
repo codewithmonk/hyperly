@@ -3,7 +3,7 @@ from pathlib import Path
 
 import hyperly
 
-CONTRACT = Path(__file__).resolve().parents[2] / "specs/001-walking-skeleton/contracts/python-api.md"
+CONTRACT = Path(__file__).resolve().parents[2] / "specs/002-core-client/contracts/python-api.md"
 
 
 def test_all_matches_contract() -> None:
@@ -11,6 +11,9 @@ def test_all_matches_contract() -> None:
         import pytest
 
         pytest.skip("contract file not available")
-    block = CONTRACT.read_text().split("```python")[1].split("```")[0]
-    names = set(re.findall(r"^class (\w+)", block, re.MULTILINE)) | {"__version__"}
-    assert names <= set(hyperly.__all__)  # 002 adds names; the exact match returns in its last phase
+    text = CONTRACT.read_text()
+    classes = text.split("```python")[1].split("```")[0]
+    tree = text.split("## Exceptions")[1].split("```text")[1].split("```")[0]
+    names = set(re.findall(r"^class (\w+)", classes, re.MULTILINE)) | {"__version__"}
+    names |= set(re.findall(r"^[│├└─ ]*(\w+Error|\w+Timeout|DeadlineExceeded)\b", tree, re.MULTILINE))
+    assert sorted(hyperly.__all__) == sorted(names)

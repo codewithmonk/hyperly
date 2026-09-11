@@ -189,6 +189,9 @@ class BodyStream:
                 e.request = self._request
                 self.close()
                 raise
+            except BaseException:  # cancelled: the read is gone, so the body cannot be resumed
+                self.close()
+                raise
             if piece is None:
                 self._state = "consumed"
                 return
