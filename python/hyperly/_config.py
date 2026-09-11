@@ -49,11 +49,14 @@ def base_url(value: object) -> str | None:
 
 CREDENTIAL_HEADERS: Final = frozenset({"authorization", "cookie", "proxy-authorization"})
 LIST_STYLES: Final = ("repeat", "brackets", "indices")
-RESPONSE_TYPES: Final = ("json", "text", "bytes")
+RESPONSE_TYPES: Final = ("json", "text", "bytes", "stream")
 DEFAULT_MAX_BODY_SIZE: Final = 64 * 1024 * 1024
 _U64_MAX: Final = 2**64 - 1
 MAX_TIMEOUT: Final = 365 * 24 * 3600.0  # one year; larger values are almost certainly mistakes
 DEFAULT_TIMEOUT: Final = 30.0
+# (total, connect, send, receive) when neither the request nor the client says otherwise
+BUFFERED_LIMITS: Final = (DEFAULT_TIMEOUT, None, None, None)
+STREAM_LIMITS: Final = (None, DEFAULT_TIMEOUT, None, DEFAULT_TIMEOUT)
 
 type Timeout = float | None | Unset  # not given, off, or seconds
 
@@ -106,13 +109,13 @@ def list_style(value: object) -> str:
 
 def response_type(value: object) -> str:
     if value not in RESPONSE_TYPES:
-        raise invalid("response_type must be 'json', 'text' or 'bytes'")
+        raise invalid("response_type must be 'json', 'text', 'bytes' or 'stream'")
     return str(value)
 
 
-def max_body_size(value: object) -> int | None:
-    if value is None:
-        return None
+def max_body_size(value: object) -> int | None | Unset:
+    if value is None or value is UNSET:
+        return value
     if isinstance(value, bool) or not isinstance(value, int):
         raise invalid("max_body_size must be an integer or None")
     if not 0 <= value <= _U64_MAX:
@@ -174,7 +177,7 @@ class Settings:
     list_style: str = "repeat"
     sensitive: frozenset[str] = CREDENTIAL_HEADERS
     response_type: str = "json"
-    max_body_size: int | None = DEFAULT_MAX_BODY_SIZE
+    max_body_size: int | None | Unset = UNSET
     validate_status: StatusRule | None = None
     receive_error_body: bool = True
     timeout: Timeout = UNSET

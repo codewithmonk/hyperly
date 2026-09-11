@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import AsyncIterator, Collection, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
 from types import TracebackType
 from typing import NamedTuple, Self, TypedDict, Unpack
@@ -9,16 +10,24 @@ from urllib.parse import urlsplit, urlunsplit
 
 from hyperly import _config, _native
 from hyperly._build import HeaderInput, add_query, build_url, encode_body
-from hyperly._config import DEFAULT_TIMEOUT, UNSET, Settings, StatusRule, Unset, invalid
-from hyperly._models import Headers, Redirect, Request, Response, status_error
+from hyperly._config import UNSET, Settings, StatusRule, Unset, invalid
+from hyperly._models import (
+    BodyStream,
+    Headers,
+    Redirect,
+    Request,
+    Response,
+    status_error,
+)
 
 _TIMEOUTS = ("timeout", "connect_timeout", "send_timeout", "receive_timeout")
 
 
-def _limits(settings: Settings, options: RequestOptions) -> _Limits:
+def _limits(settings: Settings, options: RequestOptions, kind: str) -> _Limits:
     """(total, connect, send, receive): request, then client, then the default."""
     resolved: list[float | None] = []
-    for name, default in zip(_TIMEOUTS, (DEFAULT_TIMEOUT, None, None, None), strict=True):
+    defaults = _config.STREAM_LIMITS if kind == "stream" else _config.BUFFERED_LIMITS
+    for name, default in zip(_TIMEOUTS, defaults, strict=True):
         value = _config.timeout(options.get(name, getattr(settings, name)), name)
         resolved.append(default if value is UNSET else value)
     total, connect, send, receive = resolved
@@ -71,9 +80,11 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
         raise invalid("method must be a str")
     style = _config.list_style(options.get("list_style", settings.list_style))
     full = add_query(build_url(settings.base_url, url), settings.params, options.get("params"), style)
-    limits = _limits(settings, options)
-    limit = _config.max_body_size(options.get("max_body_size", settings.max_body_size))
     kind = _config.response_type(options.get("response_type", settings.response_type))
+    limits = _limits(settings, options, kind)
+    limit = _config.max_body_size(options.get("max_body_size", settings.max_body_size))
+    if limit is UNSET:  # the default cap is for buffered bodies only
+        limit = None if kind == "stream" else _config.DEFAULT_MAX_BODY_SIZE
     body, content_type = encode_body(
         options.get("content"), options.get("text"), options.get("json", UNSET), options.get("data"), style
     )
@@ -121,7 +132,11 @@ def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
     return Request(handle.method, handle.request_url, Headers(handle.sent_headers), call.send[5])
 
 
-def _response(handle: _native.ResponseHandle, call: _Call, content: bytes, started: float) -> Response:
+def _response(
+    handle: _native.ResponseHandle, call: _Call, content: bytes | None, started: float, is_async: bool = False
+) -> Response:
+    request = _sent(handle, call)
+    stream = None if content is not None else BodyStream(handle, call.limit, request, is_async)
     return Response(
         handle.status,
         handle.reason,
@@ -129,10 +144,11 @@ def _response(handle: _native.ResponseHandle, call: _Call, content: bytes, start
         content,
         handle.url,
         timedelta(seconds=time.perf_counter() - started),
-        _sent(handle, call),
+        request,
         history=tuple(Redirect(*hop) for hop in handle.history),
-        response_type=call.kind,
+        response_type=call.kind if call.kind != "stream" or stream else "json",
         status_rule=call.rule,
+        stream=stream,
     )
 
 
@@ -150,7 +166,7 @@ class Client:
         list_style: str = "repeat",
         sensitive_headers: Collection[str] = (),
         response_type: str = "json",
-        max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
+        max_body_size: int | None | Unset = UNSET,
         validate_status: StatusRule | None = None,
         receive_error_body: bool = True,
         timeout: float | None | Unset = UNSET,
@@ -179,12 +195,18 @@ class Client:
             if e.history:  # plain tuples from the engine
                 e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
             raise
+        keep_open = False
         try:
             rejected = call.rule is not None and not call.rule(handle.status)
+            if call.kind == "stream" and not rejected:
+                keep_open = True  # the response owns the handle now
+                return _response(handle, call, None, started, is_async=False)
             content = b""
             if not rejected or call.error_body:
                 try:
-                    content = handle.read_all(call.limit)
+                    # a rejected stream's error body gets the buffered cap
+                    cap = call.limit if call.kind != "stream" or call.limit is not None else _config.DEFAULT_MAX_BODY_SIZE
+                    content = handle.read_all(cap)
                 except _UNREADABLE:
                     if not rejected:
                         raise
@@ -197,7 +219,18 @@ class Client:
                 e.request = _sent(handle, call)
             raise
         finally:
-            handle.close()
+            if not keep_open:
+                handle.close()
+
+    @contextmanager
+    def stream(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Iterator[Response]:
+        """A response whose body is read inside the block; leaving it releases the connection."""
+        options["response_type"] = "stream"
+        response = self.request(method, url, **options)
+        try:
+            yield response
+        finally:
+            response.close()
 
     def get(self, url: str, **options: Unpack[RequestOptions]) -> Response:
         return self.request("GET", url, **options)
@@ -245,7 +278,7 @@ class AsyncClient:
         list_style: str = "repeat",
         sensitive_headers: Collection[str] = (),
         response_type: str = "json",
-        max_body_size: int | None = _config.DEFAULT_MAX_BODY_SIZE,
+        max_body_size: int | None | Unset = UNSET,
         validate_status: StatusRule | None = None,
         receive_error_body: bool = True,
         timeout: float | None | Unset = UNSET,
@@ -274,12 +307,18 @@ class AsyncClient:
             if e.history:  # plain tuples from the engine
                 e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
             raise
+        keep_open = False
         try:
             rejected = call.rule is not None and not call.rule(handle.status)
+            if call.kind == "stream" and not rejected:
+                keep_open = True  # the response owns the handle now
+                return _response(handle, call, None, started, is_async=True)
             content = b""
             if not rejected or call.error_body:
                 try:
-                    content = await handle.read_all_async(call.limit)
+                    # a rejected stream's error body gets the buffered cap
+                    cap = call.limit if call.kind != "stream" or call.limit is not None else _config.DEFAULT_MAX_BODY_SIZE
+                    content = await handle.read_all_async(cap)
                 except _UNREADABLE:
                     if not rejected:
                         raise
@@ -292,7 +331,18 @@ class AsyncClient:
                 e.request = _sent(handle, call)
             raise
         finally:
-            handle.close()
+            if not keep_open:
+                handle.close()
+
+    @asynccontextmanager
+    async def stream(self, method: str, url: str, **options: Unpack[RequestOptions]) -> AsyncIterator[Response]:
+        """A response whose body is read inside the block; leaving it releases the connection."""
+        options["response_type"] = "stream"
+        response = await self.request(method, url, **options)
+        try:
+            yield response
+        finally:
+            await response.aclose()
 
     async def get(self, url: str, **options: Unpack[RequestOptions]) -> Response:
         return await self.request("GET", url, **options)

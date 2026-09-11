@@ -13,10 +13,11 @@ Reference: Dio. Status values: `done`, `partial`, `none`.
 | Timeouts | `timeout=`, `connect_timeout=`, `send_timeout=`, `receive_timeout=` | done | done | `tests/integration/test_timeouts.py` | adds a total deadline; the send limit cannot see buffered data |
 | Redirects | `follow_redirects=`, `max_redirects=`, `response.history` | done | done | `tests/integration/test_redirects.py`, `test_redirect_security.py` | credentials never cross origins and https to http is refused unless allowed; 307/308 resend the body |
 | Response object | `Response`, `Request` | partial | done | `tests/integration/test_response.py`, `test_a11_empty_bodies.py` | no `extra` or cookies |
-| Response types | `response_type=` json, text, bytes | partial | done | `test_response.py` | no stream type yet; a bad JSON body fails when read, not at request time |
+| Response types | `response_type=` json, text, bytes, stream | done | done | `test_response.py` | a bad JSON body fails when read, not at request time |
+| Streaming | `client.stream()`, `iter_bytes`, `iter_text`, `iter_lines` | done | done | `tests/integration/test_streaming.py`, `test_stream_memory.py` | no size cap or total deadline by default |
 | Compression | automatic gzip, deflate, br, zstd | done | done | `test_compression.py` | limit applies to decompressed bytes |
 | Headers | `Headers` (case-insensitive, multi-value) | done | done | `tests/unit/test_headers.py` | values decoded as latin-1; HTTP/2 does not preserve name casing |
 | Status validation | `validate_status=`, `raise_for_status()` | done | done | `tests/integration/test_status.py` | **Deliberate difference from Dio:** every status returns a `Response` unless a rule says otherwise |
 | `receiveDataWhenStatusError` | `receive_error_body=` | done | done | `test_status.py` | default on, within the body limit |
-| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | no stream or cancel classes yet |
+| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | no cancel class yet |
 | Body-size bound | `max_body_size` | done | done | `test_body_limit.py`, `test_memory_bound.py` | Dio has no built-in cap; default is 64 MiB |

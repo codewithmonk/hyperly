@@ -187,16 +187,16 @@ Only the shared send path and a test server that can see requests. Everything el
 
 ### Tests
 
-- [ ] T060 [P] [US7] Write tests for head-before-body, bytes, text and line iteration, early exit, exception in the block, mid-stream disconnect, reread errors, stream without a block, status rule on entry, the default size cap on a rejected stream's error body, `raise_for_status()` on an open stream reading nothing, and empty bodies. File: `tests/integration/test_streaming.py`. Accept: `uv run pytest tests/integration/test_streaming.py` collects and fails because the behaviour is missing.
-- [ ] T061 [P] [US7] Write the memory and backpressure test: 1 GiB plain and gzip, a pausing reader, under 32 MiB extra, server bytes sent stay bounded (SC-005). File: `tests/integration/test_stream_memory.py`. Accept: `uv run pytest tests/integration/test_stream_memory.py` collects and fails because the behaviour is missing.
+- [X] T060 [P] [US7] Write tests for head-before-body, bytes, text and line iteration, early exit, exception in the block, mid-stream disconnect, reread errors, stream without a block, status rule on entry, the default size cap on a rejected stream's error body, `raise_for_status()` on an open stream reading nothing, and empty bodies. File: `tests/integration/test_streaming.py`. Accept: `uv run pytest tests/integration/test_streaming.py` collects and fails because the behaviour is missing.
+- [X] T061 [P] [US7] Write the memory and backpressure test: 1 GiB plain and gzip, a pausing reader, under 32 MiB extra, server bytes sent stay bounded (SC-005). File: `tests/integration/test_stream_memory.py`. Accept: `uv run pytest tests/integration/test_stream_memory.py` collects and fails because the behaviour is missing.
 
 ### Implementation
 
-- [ ] T062 [US7] Add `StreamError`. File: `src/error.rs`. Accept: `cargo test` passes.
-- [ ] T063 [US7] Add `read_chunk` and `read_chunk_async` to the handle, with the optional running limit, receive limit per read and the deadline. File: `src/engine.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
-- [ ] T064 [US7] Add the iteration methods, incremental text and line decoding, body states (data-model.md Response body states) and `close`/`aclose`. File: `python/hyperly/_models.py`, `tests/unit/test_decoding.py`. Accept: unit cases for multi-byte characters and CRLF split across pieces pass.
-- [ ] T065 [US7] Add `stream()` (status rule on entry, capped error body, spec FR-020) and the `stream` response type with its defaults (data-model.md CS.response_type, CS.timeout, CS.connect_timeout, CS.receive_timeout, CS.max_body_size). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_streaming.py tests/integration/test_stream_memory.py` passes
-- [ ] T066 [US7] Document streaming, its defaults and when to close and add or update its parity rows (streaming). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 7 appears in the guide, each parity row names its test file, and its examples run.
+- [X] T062 [US7] Add `StreamError`. File: `src/error.rs`. Accept: `cargo test` passes.
+- [X] T063 [US7] Add `read_chunk` and `read_chunk_async` to the handle, with the optional running limit, receive limit per read and the deadline. File: `src/engine.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
+- [X] T064 [US7] Add the iteration methods, incremental text and line decoding, body states (data-model.md Response body states) and `close`/`aclose`. File: `python/hyperly/_models.py`, `tests/unit/test_decoding.py`. Accept: unit cases for multi-byte characters and CRLF split across pieces pass.
+- [X] T065 [US7] Add `stream()` (status rule on entry, capped error body, spec FR-020) and the `stream` response type with its defaults (data-model.md CS.response_type, CS.timeout, CS.connect_timeout, CS.receive_timeout, CS.max_body_size). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_streaming.py tests/integration/test_stream_memory.py` passes
+- [X] T066 [US7] Document streaming, its defaults and when to close and add or update its parity rows (streaming). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 7 appears in the guide, each parity row names its test file, and its examples run.
 
 ---
 

@@ -125,3 +125,7 @@ The four features add 16 crates, `zstd-sys` (C) among them; `cargo deny check` p
 - Handshake that never completes, 300 ms limit: connect error after 330 ms.
 - Remaining edge, from reading hyper-util: a request whose extra HTTP/2 connection is discarded then waits for the first one outside the connect limit; the receive limit and deadline still apply. No change to the tasks.
 
+### Streaming findings (story 7)
+- tower-http's decompressor yields 4 KiB pieces. Reading 1 GiB of gzip took about 52 s through one Python call each; the engine now batches whatever is already available up to 64 KiB (4.7 s).
+- SC-005 (under 32 MiB) is tested for plain and gzip bodies only. **Not guaranteed for zstd:** libzstd accepts windows up to 128 MiB and reqwest offers no setting to lower it. RFC 9659 limits HTTP zstd windows to 8 MiB, so a conforming server stays within budget.
+

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import codecs
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from email.message import Message
 from urllib.parse import urlsplit
 
 from hyperly import _native
+from hyperly._config import DEFAULT_MAX_BODY_SIZE
 
 
 class Headers(Mapping[str, str]):
@@ -88,18 +90,188 @@ def status_error(response: Response) -> _native.StatusError:
     return e
 
 
+def stream_error(detail: str) -> _native.StreamError:
+    message = f"stream error: {detail}"
+    e = _native.StreamError(message)
+    e.category, e.host, e.message = "stream", None, message
+    return e
+
+
+def text_decoder(encoding: str) -> codecs.IncrementalDecoder:
+    """Incremental, replacing bad bytes; UTF-8 for a charset that is unknown or not text."""
+    try:
+        b"a".decode(encoding, errors="replace")  # refuses non-text codecs such as base64
+        return codecs.getincrementaldecoder(encoding)(errors="replace")
+    except (LookupError, UnicodeError):
+        return codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+
+class Lines:
+    """Splits text at newlines (a preceding `\\r` is dropped). A line may not exceed `limit`."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._parts: list[str] = []
+        self._size = 0
+
+    def _line(self) -> str:
+        line = "".join(self._parts)
+        self._parts, self._size = [], 0
+        return line
+
+    def feed(self, text: str) -> list[str]:
+        *whole, rest = text.split("\n")
+        done = []
+        for piece in whole:
+            self._parts.append(piece)
+            done.append(self._line().removesuffix("\r"))
+        if rest:
+            self._parts.append(rest)
+            self._size += len(rest)
+            if self._size > self._limit:
+                message = "body_too_large error: a line exceeds the size limit"
+                e = _native.BodyTooLargeError(message)
+                e.category, e.host, e.message = "body_too_large", None, message
+                raise e
+        return done
+
+    def finish(self) -> list[str]:
+        return [self._line()] if self._parts else []
+
+
+class BodyStream:
+    """An unread response body, delivered once. `data` of a streamed response."""
+
+    def __init__(self, handle: _native.ResponseHandle, limit: int | None, request: Request, is_async: bool) -> None:
+        self._handle = handle
+        self._limit = limit
+        self._request = request
+        self._is_async = is_async
+        self._state = "open"  # -> consuming -> consumed, or closed
+
+    def _start(self, is_async: bool) -> None:
+        if is_async != self._is_async:
+            raise stream_error("use aiter_* on an async response and iter_* on a sync one")
+        if self._state != "open":
+            raise stream_error(f"the body is already {self._state}")
+        self._state = "consuming"
+
+    def __iter__(self) -> Iterator[bytes]:
+        self._start(is_async=False)
+        return self._pieces()
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        self._start(is_async=True)
+        return self._apieces()
+
+    def _pieces(self) -> Iterator[bytes]:
+        while True:
+            if self._state == "closed":
+                raise stream_error("the stream was closed")
+            try:
+                piece = self._handle.read_chunk(self._limit)
+            except _native.HyperlyError as e:
+                e.request = self._request
+                self.close()
+                raise
+            if piece is None:
+                self._state = "consumed"
+                return
+            yield piece
+
+    async def _apieces(self) -> AsyncIterator[bytes]:
+        while True:
+            if self._state == "closed":
+                raise stream_error("the stream was closed")
+            try:
+                piece = await self._handle.read_chunk_async(self._limit)
+            except _native.HyperlyError as e:
+                e.request = self._request
+                self.close()
+                raise
+            if piece is None:
+                self._state = "consumed"
+                return
+            yield piece
+
+    def close(self) -> None:
+        """Release the connection. Safe to call more than once."""
+        if self._state != "consumed":
+            self._state = "closed"
+        self._handle.close()
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Response:
     status_code: int
     reason_phrase: str
     headers: Headers
-    content: bytes
+    buffered: bytes | None  # None for a streamed response; read `content`
     url: str
     elapsed: timedelta
     request: Request
     history: tuple[Redirect, ...] = ()
     response_type: str = "json"
     status_rule: Callable[[int], object] | None = field(default=None, compare=False)
+    stream: BodyStream | None = field(default=None, compare=False)
+
+    @property
+    def content(self) -> bytes:
+        if self.buffered is None:
+            raise stream_error("this response is streamed; read it with iter_bytes or aiter_bytes")
+        return self.buffered
+
+    def iter_bytes(self) -> Iterator[bytes]:
+        if self.stream is not None:
+            return iter(self.stream)
+        return iter([self.content] if self.content else [])
+
+    def aiter_bytes(self) -> AsyncIterator[bytes]:
+        if self.stream is not None:
+            return aiter(self.stream)
+
+        async def whole() -> AsyncIterator[bytes]:
+            if self.content:
+                yield self.content
+
+        return whole()
+
+    def iter_text(self) -> Iterator[str]:
+        decoder = text_decoder(self.encoding)
+        for piece in self.iter_bytes():
+            if text := decoder.decode(piece):
+                yield text
+        if tail := decoder.decode(b"", True):
+            yield tail
+
+    async def aiter_text(self) -> AsyncIterator[str]:
+        decoder = text_decoder(self.encoding)
+        async for piece in self.aiter_bytes():
+            if text := decoder.decode(piece):
+                yield text
+        if tail := decoder.decode(b"", True):
+            yield tail
+
+    def iter_lines(self) -> Iterator[str]:
+        lines = Lines(DEFAULT_MAX_BODY_SIZE)
+        for text in self.iter_text():
+            yield from lines.feed(text)
+        yield from lines.finish()
+
+    async def aiter_lines(self) -> AsyncIterator[str]:
+        lines = Lines(DEFAULT_MAX_BODY_SIZE)
+        async for text in self.aiter_text():
+            for line in lines.feed(text):
+                yield line
+        for line in lines.finish():
+            yield line
+
+    def close(self) -> None:
+        if self.stream is not None:
+            self.stream.close()
+
+    async def aclose(self) -> None:
+        self.close()
 
     def raise_for_status(self) -> None:
         """Raise `StatusError` if the request's status rule, or else 2xx, rejects the status."""
@@ -137,7 +309,9 @@ class Response:
 
     @property
     def data(self) -> object:
-        """The body in the form chosen by `response_type`."""
+        """The body in the form chosen by `response_type`; the stream itself for "stream"."""
+        if self.stream is not None:
+            return self.stream
         if self.response_type == "bytes":
             return self.content
         if self.response_type == "text":

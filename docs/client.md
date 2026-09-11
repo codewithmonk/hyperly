@@ -67,9 +67,9 @@ With a `base_url`, client-level `Authorization`, `Cookie`, `Proxy-Authorization`
 | `status_code`, `reason_phrase` | status and its text (the server's own phrase if it sends a non-standard one) |
 | `headers` | case-insensitive; `get_all(name)` for repeated headers |
 | `content`, `text`, `json()` | bytes; text decoded with the declared charset (UTF-8 otherwise, bad bytes replaced); decoded JSON |
-| `data` | chosen by `response_type`: `"json"` (default) gives decoded JSON for a JSON content type and text otherwise; `"text"`; `"bytes"` |
+| `data` | chosen by `response_type`: `"json"` (default) gives decoded JSON for a JSON content type and text otherwise; `"text"`; `"bytes"`; `"stream"` |
 | `url` | final URL, without `user:password@` |
-| `elapsed` | from the call to the end of the body |
+| `elapsed` | from the call to the end of the body (to the headers for a stream) |
 | `request` | `method`, `url`, `headers`, `content` of what was sent |
 | `history` | redirect hops, oldest first |
 
@@ -110,6 +110,7 @@ HyperlyError
 ├── DecodingError              damaged compressed data, or invalid JSON when read
 ├── StatusError
 ├── RedirectError              carries `history`
+├── StreamError                reading a stream twice or after closing
 └── TransportError
     ├── DnsError
     ├── ConnectError
@@ -155,6 +156,30 @@ All four errors are subclasses of `hyperly.TimeoutError` (and the builtin `Timeo
 > **Warning:** a 307 or 308 sends the request **body** to the new origin too, even if it holds a password or token. For such requests, use `follow_redirects=False`.
 
 Connect, send and receive limits start fresh on each hop; `timeout` covers them all. The status rule sees only the final response.
+
+## Streaming
+```text
+with client.stream("GET", url) as response:        # async with ... on AsyncClient
+    for piece in response.iter_bytes():           # async for piece in response.aiter_bytes()
+        ...
+```
+Status and headers are there before the body. Read it once with `iter_bytes`, `iter_text` or `iter_lines` (`aiter_*` on async), or by iterating `response.data`. Lines end at `\n` (a preceding `\r` is dropped); one line may not exceed 64 MiB. A slow reader slows the server down.
+
+- Leaving the block releases the connection. `response_type="stream"` without a block works too: then **you must call `close()` (`await aclose()`)**, or read to the end.
+- Reading a stream twice, after closing, or with the wrong kind of iterator raises `StreamError`, as do `content`, `text` and `json()` on a streamed response.
+- A connection lost midway raises an error; the stream never just ends short.
+
+Defaults differ from buffered requests, because streams can be long:
+
+| | buffered | stream |
+|---|---|---|
+| `timeout` (total) | 30 s | off |
+| `connect_timeout`, `receive_timeout` | off | 30 s |
+| `max_body_size` | 64 MiB | off |
+
+A value you set applies to both. Time you spend between pieces does not count toward `receive_timeout`. With a status rule, a rejected status raises on entering the block, with the error body read (up to 64 MiB). `raise_for_status()` inside the block reads nothing.
+
+Memory stays flat for plain and gzip streams (tested with 1 GiB). A zstd stream built with a very large window can need up to 128 MiB.
 
 ```python
 import hyperly
