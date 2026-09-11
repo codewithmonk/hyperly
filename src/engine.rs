@@ -87,6 +87,8 @@ pub struct ResponseHandle {
     receive: Option<Duration>,
     deadline: Option<Instant>,
     stream: Arc<Stream>,
+    /// The token the call was made with; reads are raced against it (research 11).
+    token: Option<CancellationToken>,
 }
 
 type Unread = (reqwest::Response, tokio::sync::OwnedSemaphorePermit);
@@ -98,18 +100,64 @@ struct Stream {
     read: AtomicU64,
     /// An error met while filling a batch, delivered on the next read.
     failed: Mutex<Option<EngineError>>,
+    /// The token fired while the body was unread or being read: the body is gone (data-model
+    /// "Stream states"). Set only when something was dropped, so a stream that had ended is not touched.
+    cancelled: AtomicBool,
+    /// Fires when the stream is closed or dropped, so its watcher task ends with it.
+    done: CancellationToken,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.done.cancel();
+    }
+}
+
+fn cancelled(host: &str) -> EngineError {
+    EngineError::new(Kind::Cancelled, Some(host), "cancelled")
+}
+
+/// Drops the unread body, and with it the connection and the slot, the moment the token fires,
+/// even if nobody is reading (US6 scenario 3). Ends with the stream.
+fn watch(token: CancellationToken, stream: &Arc<Stream>) {
+    let (stream, done) = (Arc::downgrade(stream), stream.done.clone());
+    runtime().spawn(async move {
+        if let Raced::Cancelled = race(Some(&token), done.cancelled()).await {
+            if let Some(stream) = stream.upgrade() {
+                if stream.body.lock().unwrap().take().is_some() {
+                    stream.cancelled.store(true, SeqCst);
+                }
+            }
+        }
+    });
 }
 
 impl ResponseHandle {
-    fn new(sent: Sent) -> Self {
+    fn new(sent: Sent, token: Option<CancellationToken>) -> Self {
         let status = sent.response.status().as_u16();
         // These never have a body: reading would only trip the decompressor over nothing.
         let bodiless = sent.final_method == "HEAD" || matches!(status, 204 | 205 | 304);
+        let (headers, url, reason) = (
+            pairs(sent.response.headers()),
+            sent.response.url().to_string(),
+            reason(&sent.response),
+        );
+        let stream = Arc::new(Stream {
+            body: Mutex::new(Some((sent.response, sent.slot))),
+            closed: AtomicBool::new(false),
+            read: AtomicU64::new(0),
+            failed: Mutex::new(None),
+            cancelled: AtomicBool::new(false),
+            done: CancellationToken::new(),
+        });
+        if let Some(token) = &token {
+            watch(token.clone(), &stream);
+        }
         ResponseHandle {
             status,
-            headers: pairs(sent.response.headers()),
-            url: sent.response.url().to_string(),
-            reason: reason(&sent.response),
+            headers,
+            url,
+            reason,
             method: sent.method,
             request_url: sent.url,
             sent_headers: sent.headers,
@@ -118,12 +166,8 @@ impl ResponseHandle {
             bodiless,
             receive: sent.receive,
             deadline: sent.deadline,
-            stream: Arc::new(Stream {
-                body: Mutex::new(Some((sent.response, sent.slot))),
-                closed: AtomicBool::new(false),
-                read: AtomicU64::new(0),
-                failed: Mutex::new(None),
-            }),
+            stream,
+            token,
         }
     }
 
@@ -132,6 +176,9 @@ impl ResponseHandle {
             self.stream.body.lock().unwrap().take(); // nothing to read: free the slot
             return Ok(None);
         }
+        if self.stream.cancelled.load(SeqCst) {
+            return Err(cancelled(&self.host));
+        }
         if let Some(e) = self.stream.failed.lock().unwrap().take() {
             return Err(e);
         }
@@ -139,6 +186,9 @@ impl ResponseHandle {
     }
 
     fn take(&self) -> Result<Unread, EngineError> {
+        if self.stream.cancelled.load(SeqCst) {
+            return Err(cancelled(&self.host));
+        }
         self.stream.body.lock().unwrap().take().ok_or_else(|| {
             EngineError::new(
                 Kind::Misuse,
@@ -158,13 +208,19 @@ impl ResponseHandle {
     ) -> PyResult<Bound<'py, PyBytes>> {
         let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
         let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
-        let body = py.detach(|| {
+        let (host, token, stream) = (
+            self.host.clone(),
+            self.token.clone(),
+            Arc::clone(&self.stream),
+        );
+        let body = wait_interruptibly(py, async move {
             let _slot = slot;
             if bodiless {
                 return Ok(Vec::new());
             }
-            runtime().block_on(read_all(response, &self.host, max_size, receive, deadline))
-        });
+            read_all_unless_cancelled(&stream, token, response, &host, max_size, receive, deadline)
+                .await
+        })?;
         match body {
             Ok(b) => to_bytes(py, &b),
             Err(e) => Err(e.into_pyerr(py)),
@@ -179,12 +235,16 @@ impl ResponseHandle {
         let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
         let host = self.host.clone();
         let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
+        let (token, stream) = (self.token.clone(), Arc::clone(&self.stream));
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let _slot = slot;
             let body = if bodiless {
                 Ok(Vec::new())
             } else {
-                read_all(response, &host, max_size, receive, deadline).await
+                read_all_unless_cancelled(
+                    &stream, token, response, &host, max_size, receive, deadline,
+                )
+                .await
             };
             Python::attach(|py| match body {
                 Ok(b) => to_bytes(py, &b).map(Bound::unbind),
@@ -202,12 +262,14 @@ impl ResponseHandle {
         let Some(response) = self.next().map_err(|e| e.into_pyerr(py))? else {
             return Ok(None);
         };
-        let (stream, receive, deadline) = (&self.stream, self.receive, self.deadline);
-        let piece = py.detach(|| {
-            runtime().block_on(piece(
-                stream, response, &self.host, max_total, receive, deadline,
-            ))
-        });
+        let (stream, receive, deadline) = (Arc::clone(&self.stream), self.receive, self.deadline);
+        let (host, token) = (self.host.clone(), self.token.clone());
+        let piece = wait_interruptibly(py, async move {
+            piece_unless_cancelled(
+                &stream, token, response, &host, max_total, receive, deadline,
+            )
+            .await
+        })?;
         piece
             .map(|p| p.map(|b| PyBytes::new(py, &b)))
             .map_err(|e| e.into_pyerr(py))
@@ -220,10 +282,13 @@ impl ResponseHandle {
     ) -> PyResult<Bound<'py, PyAny>> {
         let response = self.next().map_err(|e| e.into_pyerr(py))?;
         let (stream, receive, deadline) = (Arc::clone(&self.stream), self.receive, self.deadline);
-        let host = self.host.clone();
+        let (host, token) = (self.host.clone(), self.token.clone());
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             let result = match response {
-                Some(r) => piece(&stream, r, &host, max_total, receive, deadline).await,
+                Some(r) => {
+                    piece_unless_cancelled(&stream, token, r, &host, max_total, receive, deadline)
+                        .await
+                }
                 None => Ok(None),
             };
             Python::attach(|py| {
@@ -235,8 +300,55 @@ impl ResponseHandle {
     }
 
     fn close(&self) {
+        self.stream.done.cancel();
         self.stream.closed.store(true, SeqCst);
         self.stream.body.lock().unwrap().take();
+    }
+}
+
+async fn read_all_unless_cancelled(
+    stream: &Stream,
+    token: Option<CancellationToken>,
+    response: reqwest::Response,
+    host: &str,
+    max_size: Option<u64>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, EngineError> {
+    match race(
+        token.as_ref(),
+        read_all(response, host, max_size, receive, deadline),
+    )
+    .await
+    {
+        Raced::Done(body) => body,
+        Raced::Cancelled => {
+            stream.cancelled.store(true, SeqCst);
+            Err(cancelled(host))
+        }
+    }
+}
+
+async fn piece_unless_cancelled(
+    stream: &Stream,
+    token: Option<CancellationToken>,
+    unread: Unread,
+    host: &str,
+    max_total: Option<u64>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) -> Result<Option<bytes::Bytes>, EngineError> {
+    match race(
+        token.as_ref(),
+        piece(stream, unread, host, max_total, receive, deadline),
+    )
+    .await
+    {
+        Raced::Done(piece) => piece,
+        Raced::Cancelled => {
+            stream.cancelled.store(true, SeqCst);
+            Err(cancelled(host))
+        }
     }
 }
 
@@ -391,8 +503,9 @@ impl Engine {
         };
         let slots = Arc::clone(&self.slots);
         let token = token.map(|t| t.inner().clone());
+        let for_handle = token.clone();
         wait_interruptibly(py, send_unless_cancelled(clients, slots, spec, token))?
-            .map(ResponseHandle::new)
+            .map(|sent| ResponseHandle::new(sent, for_handle))
             .map_err(|e| e.into_pyerr(py))
     }
 
@@ -422,10 +535,11 @@ impl Engine {
         };
         let slots = Arc::clone(&self.slots);
         let token = token.map(|t| t.inner().clone());
+        let for_handle = token.clone();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             send_unless_cancelled(clients, slots, spec, token)
                 .await
-                .map(ResponseHandle::new)
+                .map(|sent| ResponseHandle::new(sent, for_handle))
                 .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
         })
     }

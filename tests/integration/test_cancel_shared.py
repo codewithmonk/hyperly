@@ -156,3 +156,23 @@ async def test_closing_the_client_then_cancelling_still_ends_the_running_request
             await asyncio.wait_for(task, 2)
     finally:
         release.set()
+
+
+async def test_cancel_from_inside_a_stream_loop_does_not_deadlock_and_after_the_last_piece_raises_nothing(
+    server: TestServer,
+) -> None:
+    url = server.route("/big", Route(generated_size=2 * 1024 * 1024))
+    client = AsyncClient()
+    token = CancelToken()
+    seen = 0
+    with pytest.raises(RequestCancelled):
+        async with client.stream("GET", url, cancel_token=token, timeout=10) as response:
+            async for piece in response.aiter_bytes():
+                seen += len(piece)
+                token.cancel("from the loop")
+    assert seen > 0  # the loop ran, and the cancel inside it did not hang
+    late = CancelToken()
+    async with client.stream("GET", url, cancel_token=late, timeout=10) as response:
+        total = sum([len(piece) async for piece in response.aiter_bytes()])
+        late.cancel("after the last piece")  # the stream had ended: nothing to cancel
+    assert total == 2 * 1024 * 1024

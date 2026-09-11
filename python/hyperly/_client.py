@@ -145,16 +145,20 @@ def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
 _before_final_check: Callable[[], None] | None = None
 
 
-def _stop_if_cancelled(call: _Call, handle: _native.ResponseHandle, started: float) -> None:
-    """The linearisation point (FR-014); the order of outcomes is in data-model.md, "Outcome precedence".
+def _cancelled_with_head(call: _Call, handle: _native.ResponseHandle, started: float) -> _native.RequestCancelled:
+    """The final response's head had arrived, so the error carries it, without a body or history (FR-011)."""
+    assert call.token is not None
+    e = cancelled_error(call.token, _sent(handle, call), urlsplit(call.send[1]).hostname)
+    e.response = _response(handle, call, b"", started, bare=True)
+    return e
 
-    The final response's head had arrived, so the error carries it, without a body or history (FR-011)."""
+
+def _stop_if_cancelled(call: _Call, handle: _native.ResponseHandle, started: float) -> None:
+    """The linearisation point (FR-014); the order of outcomes is in data-model.md, "Outcome precedence"."""
     if _before_final_check is not None:
         _before_final_check()
     if call.token is not None and call.token.is_cancelled:
-        e = cancelled_error(call.token, _sent(handle, call), urlsplit(call.send[1]).hostname)
-        e.response = _response(handle, call, b"", started, bare=True)
-        raise e
+        raise _cancelled_with_head(call, handle, started)
 
 
 def _engine_error(call: _Call, e: _native.HyperlyError) -> None:
@@ -179,7 +183,11 @@ def _response(
 ) -> Response:
     """`bare`: the head only, as carried by `RequestCancelled`: no redirect history."""
     request = _sent(handle, call)
-    stream = None if content is not None else BodyStream(handle, call.limit, request, is_async)
+    stream = None
+    if content is None:
+        token, host = call.token, urlsplit(call.send[1]).hostname
+        cancelled = (lambda: cancelled_error(token, request, host)) if token is not None else None
+        stream = BodyStream(handle, call.limit, request, is_async, cancelled)
     return Response(
         handle.status,
         handle.reason,
@@ -263,6 +271,8 @@ class Client:
                 raise status_error(response)
             return response
         except _native.HyperlyError as e:
+            if call.token is not None and isinstance(e, _native.RequestCancelled):
+                raise _cancelled_with_head(call, handle, started) from None
             if e.request is None:
                 e.request = _sent(handle, call)
             raise
@@ -380,6 +390,8 @@ class AsyncClient:
                 raise status_error(response)
             return response
         except _native.HyperlyError as e:
+            if call.token is not None and isinstance(e, _native.RequestCancelled):
+                raise _cancelled_with_head(call, handle, started) from None
             if e.request is None:
                 e.request = _sent(handle, call)
             raise

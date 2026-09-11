@@ -235,5 +235,5 @@ class TestServer:
         else:
             conn.sendall(body)
         self.sent[path] = self.sent.get(path, 0) + len(body)
-        if r.hang:
-            conn.recv(1)  # returns as soon as the client hangs up
+        if r.hang and not conn.recv(1):  # returns as soon as the client hangs up
+            self._note_close()

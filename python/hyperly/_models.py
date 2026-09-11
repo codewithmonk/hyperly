@@ -148,8 +148,16 @@ class Lines:
 class BodyStream:
     """An unread response body, delivered once. `data` of a streamed response."""
 
-    def __init__(self, handle: _native.ResponseHandle, limit: int | None, request: Request, is_async: bool) -> None:
+    def __init__(
+        self,
+        handle: _native.ResponseHandle,
+        limit: int | None,
+        request: Request,
+        is_async: bool,
+        cancelled: Callable[[], _native.HyperlyError] | None = None,
+    ) -> None:
         self._handle = handle
+        self._cancelled = cancelled  # builds the error for a read the token ended
         self._limit = limit
         self._request = request
         self._is_async = is_async
@@ -177,9 +185,11 @@ class BodyStream:
             try:
                 piece = self._handle.read_chunk(self._limit)
             except _native.HyperlyError as e:
+                if self._cancelled is not None and isinstance(e, _native.RequestCancelled):
+                    e = self._cancelled()
                 e.request = self._request
                 self.close()
-                raise
+                raise e from None
             if piece is None:
                 self._state = "consumed"
                 return
@@ -192,9 +202,11 @@ class BodyStream:
             try:
                 piece = await self._handle.read_chunk_async(self._limit)
             except _native.HyperlyError as e:
+                if self._cancelled is not None and isinstance(e, _native.RequestCancelled):
+                    e = self._cancelled()
                 e.request = self._request
                 self.close()
-                raise
+                raise e from None
             except BaseException:  # cancelled: the read is gone, so the body cannot be resumed
                 self.close()
                 raise
