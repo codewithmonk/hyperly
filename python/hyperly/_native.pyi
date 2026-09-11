@@ -68,6 +68,7 @@ class Engine:
         body: bytes | None,
         limits: tuple[float | None, float | None, float | None, float | None],
         redirects: tuple[bool, int, bool, bool, list[str]],
+        token: Token | None = None,
     ) -> ResponseHandle: ...
     def send_async(
         self,

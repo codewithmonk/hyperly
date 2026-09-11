@@ -1,4 +1,4 @@
-use crate::cancel::{race, Raced, Token};
+use crate::cancel::{race, Raced, Token, TICK};
 use crate::error::{map_body_error, EngineError, Kind};
 use crate::exchange::{
     pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 type Headers = Vec<(String, Vec<u8>)>;
 
@@ -306,6 +307,47 @@ impl Engine {
     }
 }
 
+/// The send, ended at once if the token is cancelled. Dropping the losing future abandons every
+/// wait inside it (slot, connect, hops, headers) and frees the slot (FR-008).
+async fn send_unless_cancelled(
+    clients: Arc<Clients>,
+    slots: Arc<Semaphore>,
+    spec: SendSpec,
+    token: Option<CancellationToken>,
+) -> Result<Sent, EngineError> {
+    match race(token.as_ref(), send(&clients, slots, spec)).await {
+        Raced::Done(sent) => sent,
+        Raced::Cancelled => Err(EngineError::new(Kind::Cancelled, None, "cancelled")),
+    }
+}
+
+/// Blocks with the GIL released, waking every `TICK` to look at pending signals (research 7).
+/// `check_signals` only does anything on the main thread, so other threads just keep waiting.
+/// Ctrl-C (or a handler that raises) abandons the work.
+fn wait_interruptibly<T: Send + 'static>(
+    py: Python<'_>,
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> PyResult<T> {
+    let mut task = runtime().spawn(work);
+    loop {
+        match py
+            .detach(|| runtime().block_on(async { tokio::time::timeout(TICK, &mut task).await }))
+        {
+            Ok(joined) => {
+                return joined.map_err(|_| {
+                    pyo3::exceptions::PyRuntimeError::new_err("the engine task failed")
+                })
+            }
+            Err(_) => {
+                if let Err(e) = py.check_signals() {
+                    task.abort();
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
 #[pymethods]
 impl Engine {
     // the private engine contract passes primitives positionally
@@ -334,6 +376,7 @@ impl Engine {
         body: Option<PyBackedBytes>,
         limits: Limits,
         redirects: Redirects,
+        token: Option<PyRef<'_, Token>>,
     ) -> PyResult<ResponseHandle> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -347,7 +390,8 @@ impl Engine {
             redirects: policy(redirects),
         };
         let slots = Arc::clone(&self.slots);
-        py.detach(|| runtime().block_on(send(&clients, slots, spec)))
+        let token = token.map(|t| t.inner().clone());
+        wait_interruptibly(py, send_unless_cancelled(clients, slots, spec, token))?
             .map(ResponseHandle::new)
             .map_err(|e| e.into_pyerr(py))
     }
@@ -379,13 +423,9 @@ impl Engine {
         let slots = Arc::clone(&self.slots);
         let token = token.map(|t| t.inner().clone());
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            // Dropping the losing future abandons every wait inside it (slot, connect, hops,
-            // headers) and frees the slot at once (FR-008).
-            let sent = match race(token.as_ref(), send(&clients, slots, spec)).await {
-                Raced::Done(sent) => sent,
-                Raced::Cancelled => Err(EngineError::new(Kind::Cancelled, None, "cancelled")),
-            };
-            sent.map(ResponseHandle::new)
+            send_unless_cancelled(clients, slots, spec, token)
+                .await
+                .map(ResponseHandle::new)
                 .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
         })
     }

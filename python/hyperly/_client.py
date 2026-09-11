@@ -214,8 +214,10 @@ class Client:
         started = time.perf_counter()
         call = _prepare(self._settings, method, url, options)
         try:
-            handle = self._engine.send_blocking(*call.send)
+            handle = self._engine.send_blocking(*call.send, call.token._native if call.token else None)
         except _native.HyperlyError as e:
+            if call.token is not None and isinstance(e, _native.RequestCancelled):
+                raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname) from None
             e.request = _unsent(call)
             if e.history:  # plain tuples from the engine
                 e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
