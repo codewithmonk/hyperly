@@ -2,6 +2,7 @@ use crate::error::{EngineError, Kind};
 use crate::exchange::{
     build_clients, pairs, read_all, reason, send, Clients, Limits, SendSpec, Sent,
 };
+use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -10,6 +11,18 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 type Headers = Vec<(String, Vec<u8>)>;
+/// (follow, maximum, allow https to http, allow cross-origin credentials, sensitive names)
+type Redirects = (bool, u32, bool, bool, Vec<String>);
+
+fn policy(r: Redirects) -> Policy {
+    Policy {
+        follow: r.0,
+        max: r.1,
+        allow_downgrade: r.2,
+        allow_cross_origin_auth: r.3,
+        sensitive: r.4,
+    }
+}
 
 #[pyclass(frozen)]
 pub struct Engine {
@@ -30,7 +43,11 @@ pub struct ResponseHandle {
     #[pyo3(get)]
     method: String,
     #[pyo3(get)]
+    request_url: String,
+    #[pyo3(get)]
     sent_headers: Vec<(String, String)>,
+    #[pyo3(get)]
+    history: Vec<(u16, String, String)>,
     host: String,
     bodiless: bool,
     receive: Option<Duration>,
@@ -42,14 +59,16 @@ impl ResponseHandle {
     fn new(sent: Sent) -> Self {
         let status = sent.response.status().as_u16();
         // These never have a body: reading would only trip the decompressor over nothing.
-        let bodiless = sent.method == "HEAD" || matches!(status, 204 | 205 | 304);
+        let bodiless = sent.final_method == "HEAD" || matches!(status, 204 | 205 | 304);
         ResponseHandle {
             status,
             headers: pairs(sent.response.headers()),
             url: sent.response.url().to_string(),
             reason: reason(&sent.response),
             method: sent.method,
+            request_url: sent.url,
             sent_headers: sent.headers,
+            history: sent.history,
             host: sent.host,
             bodiless,
             receive: sent.receive,
@@ -156,6 +175,7 @@ impl Engine {
         scope_url: Option<String>,
         body: Option<Vec<u8>>,
         limits: Limits,
+        redirects: Redirects,
     ) -> PyResult<ResponseHandle> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -166,6 +186,7 @@ impl Engine {
             scope_url,
             body,
             limits,
+            redirects: policy(redirects),
         };
         py.detach(|| runtime().block_on(send(&clients, spec)))
             .map(ResponseHandle::new)
@@ -182,6 +203,7 @@ impl Engine {
         scope_url: Option<String>,
         body: Option<Vec<u8>>,
         limits: Limits,
+        redirects: Redirects,
     ) -> PyResult<Bound<'py, PyAny>> {
         let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
         let spec = SendSpec {
@@ -192,6 +214,7 @@ impl Engine {
             scope_url,
             body,
             limits,
+            redirects: policy(redirects),
         };
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
             send(&clients, spec)

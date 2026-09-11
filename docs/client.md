@@ -71,7 +71,7 @@ With a `base_url`, client-level `Authorization`, `Cookie`, `Proxy-Authorization`
 | `url` | final URL, without `user:password@` |
 | `elapsed` | from the call to the end of the body |
 | `request` | `method`, `url`, `headers`, `content` of what was sent |
-| `history` | empty until redirects are followed (a later change) |
+| `history` | redirect hops, oldest first |
 
 Invalid JSON does not fail the request: `DecodingError` is raised only when `json()` or `data` is read. `repr` of a request or response shows no query, user info or header values.
 
@@ -109,6 +109,7 @@ HyperlyError
 ├── BodyTooLargeError
 ├── DecodingError              damaged compressed data, or invalid JSON when read
 ├── StatusError
+├── RedirectError              carries `history`
 └── TransportError
     ├── DnsError
     ├── ConnectError
@@ -137,6 +138,23 @@ All four errors are subclasses of `hyperly.TimeoutError` (and the builtin `Timeo
 - **Send limit blind spot:** only data handed to the HTTP stack is visible. A few MB sit in library and system buffers, so a server that stops reading a body smaller than that is reported by `receive_timeout` or the total deadline, not `SendTimeout`. A request without a body has no send phase.
 - A reused connection has no connect phase.
 - The limits are checked about every 50 ms.
+
+## Redirects
+301, 302, 303, 307 and 308 are **followed by default**, up to 5 times (this changes 001, which never followed). `follow_redirects=False` returns the 3xx with its `Location`. `max_redirects` sets the limit. Both can be set on the client or per request. `response.history` lists each hop (`status_code`, `url`, `location`); `response.url` is where it ended and `response.request` is what you asked for.
+
+| Status | Method | Body |
+|---|---|---|
+| 303 | becomes GET (HEAD stays HEAD) | dropped, with the headers describing it |
+| 301, 302 | POST becomes GET, others unchanged | dropped only for POST |
+| 307, 308 | unchanged | sent again |
+
+`RedirectError` (with `history`) is raised for too many redirects, a missing or unusable `Location`, or an `https` to `http` redirect (allow with `allow_https_downgrade=True`).
+
+**When a hop changes origin** (scheme, host or port), `Authorization`, `Cookie`, `Proxy-Authorization` and your `sensitive_headers` are removed and stay removed, unless `allow_cross_origin_auth=True`. A `Host` header you set is dropped on every hop, no `Referer` is added, and user info in `Location` is ignored.
+
+> **Warning:** a 307 or 308 sends the request **body** to the new origin too, even if it holds a password or token. For such requests, use `follow_redirects=False`.
+
+Connect, send and receive limits start fresh on each hop; `timeout` covers them all. The status rule sees only the final response.
 
 ```python
 import hyperly

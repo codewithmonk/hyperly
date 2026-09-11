@@ -3,6 +3,7 @@ mod connect;
 mod engine;
 mod error;
 mod exchange;
+mod redirect;
 mod runtime;
 
 use pyo3::prelude::*;

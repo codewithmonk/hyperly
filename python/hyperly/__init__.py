@@ -1,7 +1,7 @@
 from importlib.metadata import version
 
 from hyperly._client import AsyncClient, Client
-from hyperly._models import Headers, Request, Response
+from hyperly._models import Headers, Redirect, Request, Response
 from hyperly._native import (
     BodyTooLargeError,
     ConnectError,
@@ -13,6 +13,7 @@ from hyperly._native import (
     HyperlyError,
     InvalidRequestError,
     ReceiveTimeout,
+    RedirectError,
     SendTimeout,
     StatusError,
     TimeoutError,
@@ -36,6 +37,8 @@ __all__ = [
     "HyperlyError",
     "InvalidRequestError",
     "ReceiveTimeout",
+    "Redirect",
+    "RedirectError",
     "Request",
     "Response",
     "SendTimeout",
