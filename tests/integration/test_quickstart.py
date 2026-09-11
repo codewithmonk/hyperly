@@ -9,7 +9,7 @@ DOC = Path(__file__).resolve().parents[2] / "specs/002-core-client/quickstart.md
 
 
 def test_quickstart_example(server: TestServer) -> None:
-    code = re.search(r"```python\n(.*?)```", DOC.read_text(), re.DOTALL).group(1)  # type: ignore[union-attr]
+    code = re.search(r"```python\n(.*?)```", DOC.read_text(encoding="utf-8"), re.DOTALL).group(1)  # type: ignore[union-attr]
     lines = [line for line in code.splitlines() if line.strip()]
     assert len(lines) <= 10, lines
     kind = ("Content-Type", "application/json")

@@ -54,7 +54,7 @@ def test_at_most_n_in_progress_threads(kept: TestServer) -> None:
 
 
 async def test_default_limit_is_100(kept: TestServer) -> None:
-    url = kept.route("/d", Route(delay=0.3, body=b"ok"))
+    url = kept.route("/d", Route(delay=1.0, body=b"ok"))
     client = AsyncClient()
     await asyncio.gather(*[client.get(url) for _ in range(120)])
     assert kept.peak == 100
