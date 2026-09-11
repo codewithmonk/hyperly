@@ -99,3 +99,12 @@ def test_body_limit_per_client_and_none(server: TestServer) -> None:
 def test_bad_settings(kw: dict[str, Any]) -> None:
     with pytest.raises(InvalidRequestError):
         Client(**kw)
+
+
+@pytest.mark.parametrize("size", [0, 256 * 1024 - 1, 256 * 1024, 5 * 1024 * 1024 + 3])
+async def test_bytes_of_every_size_arrive_intact(server: TestServer, size: int) -> None:
+    # large bodies take a different copy path in the engine
+    body = bytes(range(256)) * (size // 256) + bytes(range(size % 256))
+    url = route(server, body)
+    assert Client().get(url).content == body
+    assert (await AsyncClient().get(url)).content == body

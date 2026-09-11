@@ -3,6 +3,16 @@
 Extends the [001 contract](../../001-walking-skeleton/contracts/python-api.md). Field meanings and defaults are in [data-model.md](../data-model.md). `AsyncClient` has the same signatures with `async` methods.
 
 ```python
+__version__: str
+
+class Headers(Mapping[str, str]): ...   # as in 001
+class Request:      # method, url, headers, content
+    ...
+class Redirect:     # status_code, url, location
+    ...
+class AsyncClient:  # Client's signatures, awaited; aclose()
+    ...
+
 class Client:
     def __init__(self, *, base_url=..., headers=..., params=..., list_style=...,
                  timeout=..., connect_timeout=..., send_timeout=..., receive_timeout=...,

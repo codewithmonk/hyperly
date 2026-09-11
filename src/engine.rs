@@ -1,9 +1,10 @@
 use crate::error::{map_body_error, EngineError, Kind};
 use crate::exchange::{
-    build_clients, pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
+    pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
 };
 use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -26,9 +27,29 @@ fn policy(r: Redirects) -> Policy {
     }
 }
 
+/// Builds `bytes` without holding the interpreter lock during a large copy, which would
+/// stall the caller's event loop for as long as the copy takes (tens of ms for 32 MiB).
+fn to_bytes<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if data.len() < 256 * 1024 {
+        return Ok(PyBytes::new(py, data));
+    }
+    // SAFETY: a null source gives an uninitialised bytes object of this length. Nothing else can
+    // see it until it is returned, and every byte is written first.
+    unsafe {
+        let object =
+            ffi::PyBytes_FromStringAndSize(std::ptr::null(), data.len() as ffi::Py_ssize_t);
+        let object = Bound::from_owned_ptr_or_err(py, object)?;
+        let target = ffi::PyBytes_AsString(object.as_ptr()) as usize;
+        py.detach(|| {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), target as *mut u8, data.len());
+        });
+        Ok(object.cast_into_unchecked())
+    }
+}
+
 #[pyclass(frozen)]
 pub struct Engine {
-    clients: Mutex<Option<Clients>>,
+    clients: Mutex<Option<Arc<Clients>>>,
     /// One permit per request in progress; closed with the client.
     slots: Arc<Semaphore>,
 }
@@ -135,8 +156,10 @@ impl ResponseHandle {
             }
             runtime().block_on(read_all(response, &self.host, max_size, receive, deadline))
         });
-        body.map(|b| PyBytes::new(py, &b))
-            .map_err(|e| e.into_pyerr(py))
+        match body {
+            Ok(b) => to_bytes(py, &b),
+            Err(e) => Err(e.into_pyerr(py)),
+        }
     }
 
     fn read_all_async<'py>(
@@ -154,9 +177,9 @@ impl ResponseHandle {
             } else {
                 read_all(response, &host, max_size, receive, deadline).await
             };
-            Python::attach(|py| {
-                body.map(|b| PyBytes::new(py, &b).unbind())
-                    .map_err(|e| e.into_pyerr(py))
+            Python::attach(|py| match body {
+                Ok(b) => to_bytes(py, &b).map(Bound::unbind),
+                Err(e) => Err(e.into_pyerr(py)),
             })
         })
     }
@@ -259,7 +282,7 @@ async fn piece(
 }
 
 impl Engine {
-    fn clients(&self) -> Result<Clients, EngineError> {
+    fn clients(&self) -> Result<Arc<Clients>, EngineError> {
         if !same_process() {
             return Err(EngineError::new(
                 Kind::Misuse,
@@ -281,22 +304,15 @@ impl Engine {
     #![allow(clippy::too_many_arguments)]
 
     #[new]
-    fn new(
-        max_requests: usize,
-        max_idle_per_host: usize,
-        idle_timeout: Option<f64>,
-    ) -> PyResult<Self> {
+    fn new(max_requests: usize, max_idle_per_host: usize, idle_timeout: Option<f64>) -> Self {
         let pool = Pool {
             max_idle_per_host,
             idle_timeout: idle_timeout.and_then(|s| Duration::try_from_secs_f64(s).ok()),
         };
-        let c = build_clients(&pool).map_err(|_| {
-            pyo3::exceptions::PyRuntimeError::new_err("could not build the HTTP client")
-        })?;
-        Ok(Engine {
-            clients: Mutex::new(Some(c)),
+        Engine {
+            clients: Mutex::new(Some(Arc::new(Clients::new(pool)))),
             slots: Arc::new(Semaphore::new(max_requests)),
-        })
+        }
     }
 
     fn send_blocking(

@@ -7,7 +7,7 @@ use reqwest::header::{
 };
 use reqwest::{Method, Url};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{timeout_at, Instant};
@@ -27,37 +27,54 @@ pub struct SendSpec {
 
 pub type Limits = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
 
-/// `decoding` asks for compressed responses and decompresses them. The other client returns the
-/// body and headers as sent: for HEAD and for callers who set their own Accept-Encoding.
-#[derive(Clone)]
-pub struct Clients {
-    decoding: reqwest::Client,
-    raw: reqwest::Client,
-}
-
 pub struct Pool {
     pub max_idle_per_host: usize,
     pub idle_timeout: Option<Duration>,
 }
 
-pub fn build_clients(pool: &Pool) -> Result<Clients, reqwest::Error> {
-    let builder = || {
-        reqwest::Client::builder()
+/// `decoding` asks for compressed responses and decompresses them. The other client returns the
+/// body and headers as sent: for HEAD and for callers who set their own Accept-Encoding.
+///
+/// Each is built on first use, on an engine thread: loading the system's trust store takes
+/// milliseconds (far more on some systems) and must not block the caller's event loop.
+pub struct Clients {
+    pool: Pool,
+    decoding: OnceLock<reqwest::Client>,
+    raw: OnceLock<reqwest::Client>,
+}
+
+impl Clients {
+    pub fn new(pool: Pool) -> Self {
+        Clients {
+            pool,
+            decoding: OnceLock::new(),
+            raw: OnceLock::new(),
+        }
+    }
+
+    fn get(&self, as_sent: bool, host: &str) -> Result<reqwest::Client, EngineError> {
+        let slot = if as_sent { &self.raw } else { &self.decoding };
+        if let Some(client) = slot.get() {
+            return Ok(client.clone());
+        }
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .pool_max_idle_per_host(pool.max_idle_per_host)
-            .pool_idle_timeout(pool.idle_timeout)
-            .connector_layer(ConnectLimit)
-    };
-    Ok(Clients {
-        decoding: builder().build()?,
-        raw: builder()
-            .no_gzip()
-            .no_brotli()
-            .no_zstd()
-            .no_deflate()
-            .build()?,
-    })
+            .pool_max_idle_per_host(self.pool.max_idle_per_host)
+            .pool_idle_timeout(self.pool.idle_timeout)
+            .connector_layer(ConnectLimit);
+        if as_sent {
+            builder = builder.no_gzip().no_brotli().no_zstd().no_deflate();
+        }
+        let built = builder.build().map_err(|_| {
+            EngineError::new(
+                Kind::Transport,
+                Some(host),
+                "could not set up the HTTP client",
+            )
+        })?;
+        Ok(slot.get_or_init(|| built).clone())
+    }
 }
 
 /// What was asked for and the final response head that came back.
@@ -228,7 +245,10 @@ pub async fn send(
     let mut hop_connect = connect.map(|limit| limit.saturating_sub(waiting.elapsed()));
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
     let first = clients
-        .decoding
+        .get(
+            method == Method::HEAD || headers.contains_key(ACCEPT_ENCODING),
+            &host,
+        )?
         .request(method, url)
         .headers(scoped)
         .headers(headers)
@@ -244,11 +264,7 @@ pub async fn send(
 
     loop {
         let as_sent = method == Method::HEAD || headers.contains_key(ACCEPT_ENCODING);
-        let client = if as_sent {
-            &clients.raw
-        } else {
-            &clients.decoding
-        };
+        let client = clients.get(as_sent, &host)?;
         let mut request = reqwest::Request::new(method.clone(), url.clone());
         *request.headers_mut() = headers.clone();
         let mut progress = None;
@@ -455,7 +471,10 @@ mod tests {
 
     #[test]
     fn build_clients_succeeds() {
-        build_clients(&pool()).unwrap();
+        let clients = Clients::new(pool());
+        for as_sent in [false, true] {
+            clients.get(as_sent, "h").unwrap();
+        }
     }
 
     #[test]
@@ -484,7 +503,7 @@ mod tests {
 
     #[test]
     fn bad_method_or_header_is_refused_before_io() {
-        let clients = build_clients(&pool()).unwrap();
+        let clients = Clients::new(pool());
         for bad in [
             spec("", ("x", b"1")),
             spec("GE T", ("x", b"1")),
