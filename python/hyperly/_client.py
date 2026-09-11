@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator, Collection, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import timedelta
 from types import TracebackType
@@ -141,6 +141,18 @@ def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
     return Request(handle.method, handle.request_url, Headers(handle.sent_headers), call.send[5])
 
 
+# Test-only: runs just before each final check so a test can cancel on either side of it.
+_before_final_check: Callable[[], None] | None = None
+
+
+def _stop_if_cancelled(call: _Call) -> None:
+    """The linearisation point (FR-014); the order of outcomes is in data-model.md, "Outcome precedence"."""
+    if _before_final_check is not None:
+        _before_final_check()
+    if call.token is not None and call.token.is_cancelled:
+        raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname)
+
+
 def _response(
     handle: _native.ResponseHandle, call: _Call, content: bytes | None, started: float, is_async: bool = False
 ) -> Response:
@@ -210,7 +222,9 @@ class Client:
             raise
         keep_open = False
         try:
+            _stop_if_cancelled(call)
             rejected = call.rule is not None and not call.rule(handle.status)
+            _stop_if_cancelled(call)
             if call.kind == "stream" and not rejected:
                 keep_open = True  # the response owns the handle now
                 return _response(handle, call, None, started, is_async=False)
@@ -224,6 +238,7 @@ class Client:
                     if not rejected:
                         raise
             response = _response(handle, call, content, started)
+            _stop_if_cancelled(call)  # the last look: a call has returned once this has run (FR-014)
             if rejected:
                 raise status_error(response)
             return response
@@ -328,7 +343,9 @@ class AsyncClient:
             raise
         keep_open = False
         try:
+            _stop_if_cancelled(call)
             rejected = call.rule is not None and not call.rule(handle.status)
+            _stop_if_cancelled(call)
             if call.kind == "stream" and not rejected:
                 keep_open = True  # the response owns the handle now
                 return _response(handle, call, None, started, is_async=True)
@@ -342,6 +359,7 @@ class AsyncClient:
                     if not rejected:
                         raise
             response = _response(handle, call, content, started)
+            _stop_if_cancelled(call)  # the last look: a call has returned once this has run (FR-014)
             if rejected:
                 raise status_error(response)
             return response
