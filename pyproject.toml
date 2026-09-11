@@ -13,7 +13,7 @@ module-name = "hyperly._native"
 python-source = "python"
 
 [dependency-groups]
-dev = ["maturin>=1.16,<2", "pytest", "pytest-asyncio", "trustme", "psutil", "types-psutil", "ruff", "mypy"]
+dev = ["maturin>=1.16,<2", "pytest", "pytest-asyncio", "trustme", "psutil", "types-psutil", "h2", "ruff", "mypy"]
 
 [tool.ruff]
 extend-exclude = ["target", ".specify", ".claude"]

@@ -18,6 +18,8 @@ create_exception!(hyperly, StatusError, HyperlyError);
 create_exception!(hyperly, RedirectError, HyperlyError);
 create_exception!(hyperly, StreamError, HyperlyError);
 create_exception!(hyperly, ClientClosedError, HyperlyError);
+// A request stopped by its cancel token. Outside the transport and timeout branches (FR-011).
+create_exception!(hyperly, RequestCancelled, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -81,6 +83,15 @@ pub enum Kind {
     Decoding,
     Redirect,
     Closed,
+    /// The request's cancel token fired. The message never carries the reason (FR-012).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the engine constructs it from the next phase (T012)"
+        )
+    )]
+    Cancelled,
     /// Misuse with no class of its own, such as a client carried across `fork`.
     Misuse,
 }
@@ -133,6 +144,7 @@ impl EngineError {
                 Kind::Decoding => DecodingError::type_object(py),
                 Kind::Redirect => RedirectError::type_object(py),
                 Kind::Closed => ClientClosedError::type_object(py),
+                Kind::Cancelled => RequestCancelled::type_object(py),
                 Kind::Misuse => HyperlyError::type_object(py),
             };
             let e = ty.call1((&self.message,))?;
@@ -167,6 +179,7 @@ fn category(kind: &Kind) -> &'static str {
         Kind::Decoding => "decoding",
         Kind::Redirect => "redirect",
         Kind::Closed | Kind::Misuse => "closed",
+        Kind::Cancelled => "cancelled",
     }
 }
 
@@ -235,11 +248,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("RedirectError", py.get_type::<RedirectError>())?;
     m.add("StreamError", py.get_type::<StreamError>())?;
     m.add("ClientClosedError", py.get_type::<ClientClosedError>())?;
+    m.add("RequestCancelled", py.get_type::<RequestCancelled>())?;
     // Defaults for every error; the client fills them in where a request or response exists.
     let base = py.get_type::<HyperlyError>();
     base.setattr("request", py.None())?;
     base.setattr("response", py.None())?;
     base.setattr("history", PyTuple::empty(py))?;
+    py.get_type::<RequestCancelled>()
+        .setattr("reason", py.None())?;
     m.add("TimeoutError", timeout_type(py)?)?;
     for (index, name) in LIMITS.iter().enumerate() {
         m.add(*name, limit_type(py, index)?)?;
@@ -256,6 +272,18 @@ mod tests {
         let e = EngineError::new(Kind::Dns, Some("example.test"), "name resolution failed");
         assert!(e.message.contains("example.test") && e.message.contains("dns"));
         assert!(!e.message.contains("secret") && !e.message.contains('?'));
+    }
+
+    #[test]
+    fn cancelled_message_is_category_and_host_only() {
+        let e = EngineError::new(
+            Kind::Cancelled,
+            Some("example.test"),
+            "the request was cancelled",
+        );
+        assert_eq!(category(&e.kind), "cancelled");
+        assert!(e.message.contains("cancelled") && e.message.contains("example.test"));
+        assert!(!e.message.contains('?') && !e.message.contains("secret"));
     }
 
     #[test]

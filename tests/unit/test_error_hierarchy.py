@@ -32,3 +32,14 @@ def test_client_reusable_after_failures(server) -> None:  # type: ignore[no-unty
         except HyperlyError:
             pass
     assert c.get(server.url("/ok")).content == b"/ok"
+
+
+def test_request_cancelled_sits_outside_transport_and_timeout() -> None:
+    from hyperly import _native
+
+    e = _native.RequestCancelled
+    assert issubclass(e, HyperlyError)
+    assert not issubclass(e, TransportError)
+    assert not issubclass(e, TimeoutError)
+    assert not issubclass(e, builtins.TimeoutError)
+    assert e("m").reason is None  # class default; the client fills it in from the token

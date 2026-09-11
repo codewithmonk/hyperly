@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import select
 import socket
 import ssl
 import threading
@@ -24,6 +25,7 @@ class Route:
     hang: bool = False  # after the (partial) body, keep the connection open and send nothing
     trickle: float = 0.0  # seconds between body bytes
     drop_after: bool = False  # close a kept-alive connection after replying, without announcing it
+    hold: threading.Event | None = None  # read the request, send nothing until this is set, then reply
 
 
 @dataclass
@@ -44,7 +46,8 @@ class TestServer:
         self, ssl_context: ssl.SSLContext | None = None, keep_alive: bool = False, stall: str | None = None
     ) -> None:
         """`stall`: "handshake" never answers anything (so TLS cannot complete), "upload" stops after the
-        request head, "early" replies after the head without reading the body."""
+        request head, "early" replies after the head without reading the body, "never-reads" accepts
+        and then never reads or closes (small receive buffer, so an upload soon blocks)."""
         self.stall = stall
         self.routes: dict[str, Route] = {}
         self.requests: list[str] = []
@@ -54,9 +57,12 @@ class TestServer:
         self.active = 0  # requests received and not yet answered
         self.peak = 0
         self.sent: dict[str, int] = {}  # body bytes written per path
+        self.closed: list[float] = []  # time.monotonic() at which the server saw a client close (plain HTTP)
         self._ssl = ssl_context
         self._stop = threading.Event()
         self._sock = socket.socket()
+        if stall == "never-reads":
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)  # before listen: accepted sockets inherit it
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(128)
         self.port: int = self._sock.getsockname()[1]
@@ -105,6 +111,9 @@ class TestServer:
             if self.stall == "handshake":
                 self._stop.wait(30)
                 return
+            if self.stall == "never-reads":
+                self._stop.wait()
+                return
             if self.stall in ("upload", "early"):
                 head = conn.recv(1024)
                 if self.stall == "early":
@@ -122,7 +131,10 @@ class TestServer:
                 self.recorded.append(request)
                 r = self.routes.get(path.split("?")[0]) or Route(body=path.encode())
                 if r.silent:
-                    conn.recv(1)  # returns as soon as the client hangs up
+                    if not conn.recv(1):  # returns as soon as the client hangs up
+                        self._note_close()
+                    return
+                if r.hold is not None and not self._hold(conn, r.hold):
                     return
                 with self._lock:
                     self.active += 1
@@ -136,6 +148,8 @@ class TestServer:
                 self._respond(conn, request, r)
                 if not self.keep_alive or r.drop_after or r.truncate_after is not None or r.declared_length is not None:
                     return
+        except (ConnectionResetError, ConnectionAbortedError):
+            self._note_close()
         except (OSError, ssl.SSLError):
             pass
         finally:
@@ -144,11 +158,34 @@ class TestServer:
             except OSError:
                 pass
 
+    def _note_close(self) -> None:
+        with self._lock:
+            self.closed.append(time.monotonic())
+
+    def _hold(self, conn: socket.socket, release: threading.Event) -> bool:
+        """Wait for `release`, sending nothing. False if the client hung up first (recorded in `closed`,
+        within about 10 ms). Over TLS a hang-up cannot be peeked at, so it is not detected there."""
+        give_up = time.monotonic() + 60
+        while not release.wait(0.01):
+            if self._stop.is_set() or time.monotonic() > give_up:
+                return False
+            if isinstance(conn, ssl.SSLSocket):
+                continue
+            try:
+                if select.select([conn], [], [], 0)[0] and not conn.recv(1, socket.MSG_PEEK):
+                    self._note_close()
+                    return False
+            except (ConnectionResetError, ConnectionAbortedError):
+                self._note_close()
+                return False
+        return True
+
     def _read(self, conn: socket.socket, data: bytes) -> tuple[Recorded | None, bytes]:
         """One request from `data` plus the socket; (None, b"") if the client hung up."""
         while b"\r\n\r\n" not in data:
             part = conn.recv(4096)
             if not part:
+                self._note_close()
                 return None, b""
             data += part
         head, data = data.split(b"\r\n\r\n", 1)

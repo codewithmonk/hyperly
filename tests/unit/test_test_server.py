@@ -1,4 +1,5 @@
 import socket
+import threading
 import time
 
 from tests.support.server import Route, TestServer
@@ -52,5 +53,76 @@ def test_hang_and_trickle() -> None:
         started = time.monotonic()
         assert _exchange(server, b"GET /trickle HTTP/1.1\r\n\r\n").endswith(b"abc")
         assert time.monotonic() - started >= 0.15
+    finally:
+        server.stop()
+
+
+def test_held_route_sends_nothing_until_released() -> None:
+    release = threading.Event()
+    server = TestServer()
+    server.route("/held", Route(body=b"done", hold=release))
+    server.start()
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as s:
+            s.sendall(b"GET /held HTTP/1.1\r\n\r\n")
+            s.settimeout(0.3)
+            try:
+                assert s.recv(4096) == b"", "the held route replied early"
+                raise AssertionError("connection closed while held")
+            except TimeoutError:
+                pass
+            release.set()
+            s.settimeout(5)
+            reply = b""
+            while not reply.endswith(b"done"):
+                reply += s.recv(4096)
+        assert reply.startswith(b"HTTP/1.1 200")
+    finally:
+        release.set()
+        server.stop()
+
+
+def test_close_time_is_recorded_within_50_ms() -> None:
+    release = threading.Event()
+    server = TestServer()
+    server.route("/held", Route(hold=release))
+    server.start()
+    try:
+        s = socket.create_connection(("127.0.0.1", server.port), timeout=5)
+        s.sendall(b"GET /held HTTP/1.1\r\n\r\n")
+        time.sleep(0.2)
+        assert server.closed == []
+        closed_at = time.monotonic()
+        s.close()
+        deadline = time.monotonic() + 2
+        while not server.closed and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert server.closed, "the close was not recorded"
+        assert 0 <= server.closed[0] - closed_at < 0.05
+    finally:
+        release.set()
+        server.stop()
+
+
+def test_never_reads_mode_blocks_an_upload_and_keeps_the_connection() -> None:
+    server = TestServer(stall="never-reads").start()
+    try:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            s.setblocking(False)
+            sent, chunk = 0, b"x" * 65536
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    sent += s.send(chunk)
+                except (BlockingIOError, InterruptedError):
+                    break
+                if sent > 64 << 20:
+                    raise AssertionError("the server kept reading")
+            else:
+                raise AssertionError("send never blocked")
+            time.sleep(0.5)
+            assert sent < 32 << 20
+            assert server.closed == []  # the server never closes while the client is connected
     finally:
         server.stop()
