@@ -11,5 +11,5 @@ async def test_large_body_does_not_block_loop(server: TestServer) -> None:
     async def go() -> int:
         return len((await AsyncClient().get(url)).content)
 
-    gap = await max_gap_during(go())
+    gap = await max_gap_during(go)
     assert gap < MAX_GAP
