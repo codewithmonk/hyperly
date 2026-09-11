@@ -145,17 +145,39 @@ def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
 _before_final_check: Callable[[], None] | None = None
 
 
-def _stop_if_cancelled(call: _Call) -> None:
-    """The linearisation point (FR-014); the order of outcomes is in data-model.md, "Outcome precedence"."""
+def _stop_if_cancelled(call: _Call, handle: _native.ResponseHandle, started: float) -> None:
+    """The linearisation point (FR-014); the order of outcomes is in data-model.md, "Outcome precedence".
+
+    The final response's head had arrived, so the error carries it, without a body or history (FR-011)."""
     if _before_final_check is not None:
         _before_final_check()
     if call.token is not None and call.token.is_cancelled:
-        raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname)
+        e = cancelled_error(call.token, _sent(handle, call), urlsplit(call.send[1]).hostname)
+        e.response = _response(handle, call, b"", started, bare=True)
+        raise e
+
+
+def _engine_error(call: _Call, e: _native.HyperlyError) -> None:
+    """Common to both clients: a cancelled token beats every failure except a time limit seen to pass."""
+    if call.token is not None and (
+        isinstance(e, _native.RequestCancelled)
+        or (call.token.is_cancelled and not isinstance(e, _native.TimeoutError))
+    ):
+        raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname) from None
+    e.request = _unsent(call)
+    if e.history:  # plain tuples from the engine
+        e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
 
 
 def _response(
-    handle: _native.ResponseHandle, call: _Call, content: bytes | None, started: float, is_async: bool = False
+    handle: _native.ResponseHandle,
+    call: _Call,
+    content: bytes | None,
+    started: float,
+    is_async: bool = False,
+    bare: bool = False,
 ) -> Response:
+    """`bare`: the head only, as carried by `RequestCancelled`: no redirect history."""
     request = _sent(handle, call)
     stream = None if content is not None else BodyStream(handle, call.limit, request, is_async)
     return Response(
@@ -166,7 +188,7 @@ def _response(
         handle.url,
         timedelta(seconds=time.perf_counter() - started),
         request,
-        history=tuple(Redirect(*hop) for hop in handle.history),
+        history=() if bare else tuple(Redirect(*hop) for hop in handle.history),
         _response_type=call.kind if call.kind != "stream" or stream else "json",
         _status_rule=call.rule,
         _stream=stream,
@@ -216,17 +238,13 @@ class Client:
         try:
             handle = self._engine.send_blocking(*call.send, call.token._native if call.token else None)
         except _native.HyperlyError as e:
-            if call.token is not None and isinstance(e, _native.RequestCancelled):
-                raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname) from None
-            e.request = _unsent(call)
-            if e.history:  # plain tuples from the engine
-                e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
+            _engine_error(call, e)
             raise
         keep_open = False
         try:
-            _stop_if_cancelled(call)
+            _stop_if_cancelled(call, handle, started)
             rejected = call.rule is not None and not call.rule(handle.status)
-            _stop_if_cancelled(call)
+            _stop_if_cancelled(call, handle, started)
             if call.kind == "stream" and not rejected:
                 keep_open = True  # the response owns the handle now
                 return _response(handle, call, None, started, is_async=False)
@@ -240,7 +258,7 @@ class Client:
                     if not rejected:
                         raise
             response = _response(handle, call, content, started)
-            _stop_if_cancelled(call)  # the last look: a call has returned once this has run (FR-014)
+            _stop_if_cancelled(call, handle, started)  # the last look: a call has returned once this has run (FR-014)
             if rejected:
                 raise status_error(response)
             return response
@@ -337,17 +355,13 @@ class AsyncClient:
         try:
             handle = await self._engine.send_async(*call.send, call.token._native if call.token else None)
         except _native.HyperlyError as e:
-            if call.token is not None and isinstance(e, _native.RequestCancelled):
-                raise cancelled_error(call.token, _unsent(call), urlsplit(call.send[1]).hostname) from None
-            e.request = _unsent(call)
-            if e.history:  # plain tuples from the engine
-                e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
+            _engine_error(call, e)
             raise
         keep_open = False
         try:
-            _stop_if_cancelled(call)
+            _stop_if_cancelled(call, handle, started)
             rejected = call.rule is not None and not call.rule(handle.status)
-            _stop_if_cancelled(call)
+            _stop_if_cancelled(call, handle, started)
             if call.kind == "stream" and not rejected:
                 keep_open = True  # the response owns the handle now
                 return _response(handle, call, None, started, is_async=True)
@@ -361,7 +375,7 @@ class AsyncClient:
                     if not rejected:
                         raise
             response = _response(handle, call, content, started)
-            _stop_if_cancelled(call)  # the last look: a call has returned once this has run (FR-014)
+            _stop_if_cancelled(call, handle, started)  # the last look: a call has returned once this has run (FR-014)
             if rejected:
                 raise status_error(response)
             return response
