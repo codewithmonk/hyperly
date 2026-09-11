@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 from hyperly import AsyncClient, CancelToken, Client, RequestCancelled, StreamError
 
+from tests.support.h2_server import H2Server
 from tests.support.server import Route, TestServer
+from tests.support.tls import ca_and_context
 
 LIMIT = 0.1
 
@@ -115,3 +120,42 @@ def test_a_sync_stream_blocked_on_its_next_piece_is_cancelled_from_another_threa
             next(pieces)
         assert time.monotonic() - started < 0.3 + LIMIT
         timer.join()
+
+
+H2_CLIENT = """
+import asyncio, sys, hyperly
+
+async def main(base):
+    client = hyperly.AsyncClient()
+    await client.get(base + "/fast")  # the connection is known to speak HTTP/2 from here on, so it is shared
+    token = hyperly.CancelToken()
+    held = asyncio.ensure_future(client.get(base + "/hold", cancel_token=token, timeout=None))
+    slow = [asyncio.ensure_future(client.get(base + "/slow", timeout=None)) for _ in range(2)]
+    await asyncio.sleep(0.3)
+    token.cancel("stop")
+    out = await asyncio.gather(held, *slow, return_exceptions=True)
+    print(type(out[0]).__name__, [r.status_code for r in out[1:]])
+
+asyncio.run(main(sys.argv[1]))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="SSL_CERT_FILE is honoured by the Linux verifier only")
+def test_one_cancelled_http2_stream_stops_while_the_others_on_the_connection_complete(tmp_path: Path) -> None:
+    ca_pem, context = ca_and_context(tmp_path)
+    server = H2Server(context)
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", H2_CLIENT, server.url("")],
+            env={"SSL_CERT_FILE": str(ca_pem), "PATH": ""},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.split() == ["RequestCancelled", "[200,", "200]"]
+        assert server.connections == 1  # all three shared one connection
+        assert len(server.resets) == 1  # only the cancelled stream was reset
+        assert server.answered == ["/fast", "/slow", "/slow"]
+    finally:
+        server.stop()

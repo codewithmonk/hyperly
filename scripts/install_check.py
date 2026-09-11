@@ -20,7 +20,7 @@ def main() -> int:
         py = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
         subprocess.run(
             ["uv", "pip", "install", "-q", "--python", str(py), wheel,
-             "pytest", "pytest-asyncio", "trustme", "psutil"],
+             "pytest", "pytest-asyncio", "trustme", "psutil", "h2"],
             check=True,
         )
         subprocess.run(
