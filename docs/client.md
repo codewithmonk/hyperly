@@ -140,6 +140,7 @@ All four errors are subclasses of `hyperly.TimeoutError` (and the builtin `Timeo
 - **Send limit blind spot:** only data handed to the HTTP stack is visible. A few MB sit in library and system buffers, so a server that stops reading a body smaller than that is reported by `receive_timeout` or the total deadline, not `SendTimeout`. A request without a body has no send phase.
 - A reused connection has no connect phase.
 - The limits are checked about every 50 ms.
+- Once the total deadline has passed, the next body read raises `DeadlineExceeded`, even if the data has already arrived.
 
 ## Redirects
 301, 302, 303, 307 and 308 are **followed by default**, up to 5 times (this changes 001, which never followed). `follow_redirects=False` returns the 3xx with its `Location`. `max_redirects` sets the limit. Both can be set on the client or per request. `response.history` lists each hop (`status_code`, `url`, `location`); `response.url` is where it ended and `response.request` is what you asked for.
@@ -152,7 +153,7 @@ All four errors are subclasses of `hyperly.TimeoutError` (and the builtin `Timeo
 
 `RedirectError` (with `history`) is raised for too many redirects, a missing or unusable `Location`, or an `https` to `http` redirect (allow with `allow_https_downgrade=True`).
 
-**When a hop changes origin** (scheme, host or port), `Authorization`, `Cookie`, `Proxy-Authorization` and your `sensitive_headers` are removed and stay removed, unless `allow_cross_origin_auth=True`. A `Host` header you set is dropped on every hop, no `Referer` is added, and user info in `Location` is ignored.
+**When a hop changes origin** (scheme, host or port), `Authorization`, `Cookie`, `Proxy-Authorization` and your `sensitive_headers` are removed and stay removed, unless `allow_cross_origin_auth=True`. That switch covers headers you set on the request, and client headers only when there is no `base_url`: with one, client-level credentials never leave its origin. A `Host` header you set is dropped on every hop, no `Referer` is added, and user info in `Location` is ignored.
 
 > **Warning:** a 307 or 308 sends the request **body** to the new origin too, even if it holds a password or token. For such requests, use `follow_redirects=False`.
 
@@ -180,7 +181,7 @@ Defaults differ from buffered requests, because streams can be long:
 
 A value you set applies to both. Time you spend between pieces does not count toward `receive_timeout`. With a status rule, a rejected status raises on entering the block, with the error body read (up to 64 MiB). `raise_for_status()` inside the block reads nothing.
 
-Memory stays flat for plain and gzip streams (tested with 1 GiB). A zstd stream built with a very large window can need up to 128 MiB.
+Memory stays flat for plain, gzip, deflate, brotli and zstd streams (tested with 1 GiB). The exception is a zstd stream declaring a window over 8 MiB, which HTTP servers must not do (RFC 9659): it can need up to 128 MiB.
 
 ## Connections and closing
 Connections are reused. A request that starts just before the previous connection is back in the pool can open a spare connection, which is then kept too, so there can be a few more connections than requests in progress. These are set on the client only:

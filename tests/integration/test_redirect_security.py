@@ -142,3 +142,20 @@ def test_https_to_http(tmp_path: Path, server: TestServer, allow: bool) -> None:
     else:
         assert out.stdout.startswith("refused 1") and "https to http" in out.stdout
         assert server.requests == []
+
+
+def test_client_credentials_stay_on_the_base_origin_even_when_allowed(
+    server: TestServer, other: TestServer
+) -> None:
+    to(server, "/a", other.url("/b"))
+    client = Client(
+        base_url=server.base_url,
+        headers={"Authorization": "client", "X-Api-Key": "client"},
+        sensitive_headers=["x-api-key"],
+        allow_cross_origin_auth=True,
+    )
+    client.get("/a", headers={"Cookie": "mine=1"})
+    assert server.recorded[0].get_all("authorization") == ["client"]
+    received = other.recorded[0]
+    assert received.get_all("authorization") == [] and received.get_all("x-api-key") == []
+    assert received.get_all("cookie") == ["mine=1"]  # the request's own header may be forwarded

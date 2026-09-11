@@ -146,9 +146,9 @@ def _response(
         timedelta(seconds=time.perf_counter() - started),
         request,
         history=tuple(Redirect(*hop) for hop in handle.history),
-        response_type=call.kind if call.kind != "stream" or stream else "json",
-        status_rule=call.rule,
-        stream=stream,
+        _response_type=call.kind if call.kind != "stream" or stream else "json",
+        _status_rule=call.rule,
+        _stream=stream,
     )
 
 

@@ -9,6 +9,7 @@ from hyperly import (
     DecodingError,
     InvalidRequestError,
     Request,
+    Response,
 )
 
 from tests.support.server import Route, TestServer
@@ -108,3 +109,21 @@ async def test_bytes_of_every_size_arrive_intact(server: TestServer, size: int) 
     url = route(server, body)
     assert Client().get(url).content == body
     assert (await AsyncClient().get(url)).content == body
+
+
+async def test_decoding_error_gives_the_response(server: TestServer) -> None:
+    url = route(server, b"{nope", "application/json")
+    for response in (Client().get(url), await AsyncClient().get(url)):
+        for read in (response.json, lambda: response.data):  # noqa: B023  (called within this iteration)
+            with pytest.raises(DecodingError) as caught:
+                read()
+            assert caught.value.response is response and caught.value.request is response.request
+
+
+def test_response_shows_only_the_contract_names() -> None:
+    public = {name for name in dir(Response) if not name.startswith("_")}
+    assert public == {
+        "status_code", "reason_phrase", "headers", "url", "elapsed", "request", "history", "encoding",
+        "content", "text", "data", "json", "raise_for_status", "close", "aclose",
+        "iter_bytes", "iter_text", "iter_lines", "aiter_bytes", "aiter_text", "aiter_lines",
+    }

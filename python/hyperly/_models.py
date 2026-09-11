@@ -109,8 +109,9 @@ def text_decoder(encoding: str) -> codecs.IncrementalDecoder:
 class Lines:
     """Splits text at newlines (a preceding `\\r` is dropped). A line may not exceed `limit`."""
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, response: Response | None = None) -> None:
         self._limit = limit
+        self._response = response
         self._parts: list[str] = []
         self._size = 0
 
@@ -129,9 +130,14 @@ class Lines:
             self._parts.append(rest)
             self._size += len(rest)
             if self._size > self._limit:
-                message = "body_too_large error: a line exceeds the size limit"
+                response = self._response
+                host = urlsplit(response.url).hostname if response else None
+                where = f" for host {host!r}" if host else ""
+                message = f"body_too_large error{where}: a line exceeds the size limit"
                 e = _native.BodyTooLargeError(message)
-                e.category, e.host, e.message = "body_too_large", None, message
+                e.category, e.host, e.message = "body_too_large", host, message
+                if response:
+                    e.request, e.response = response.request, response
                 raise e
         return done
 
@@ -209,29 +215,29 @@ class Response:
     status_code: int
     reason_phrase: str
     headers: Headers
-    buffered: bytes | None  # None for a streamed response; read `content`
+    _buffered: bytes | None  # None for a streamed response; read `content`
     url: str
     elapsed: timedelta
     request: Request
     history: tuple[Redirect, ...] = ()
-    response_type: str = "json"
-    status_rule: Callable[[int], object] | None = field(default=None, compare=False)
-    stream: BodyStream | None = field(default=None, compare=False)
+    _response_type: str = "json"
+    _status_rule: Callable[[int], object] | None = field(default=None, compare=False)
+    _stream: BodyStream | None = field(default=None, compare=False)
 
     @property
     def content(self) -> bytes:
-        if self.buffered is None:
+        if self._buffered is None:
             raise stream_error("this response is streamed; read it with iter_bytes or aiter_bytes")
-        return self.buffered
+        return self._buffered
 
     def iter_bytes(self) -> Iterator[bytes]:
-        if self.stream is not None:
-            return iter(self.stream)
+        if self._stream is not None:
+            return iter(self._stream)
         return iter([self.content] if self.content else [])
 
     def aiter_bytes(self) -> AsyncIterator[bytes]:
-        if self.stream is not None:
-            return aiter(self.stream)
+        if self._stream is not None:
+            return aiter(self._stream)
 
         async def whole() -> AsyncIterator[bytes]:
             if self.content:
@@ -256,13 +262,13 @@ class Response:
             yield tail
 
     def iter_lines(self) -> Iterator[str]:
-        lines = Lines(DEFAULT_MAX_BODY_SIZE)
+        lines = Lines(DEFAULT_MAX_BODY_SIZE, self)
         for text in self.iter_text():
             yield from lines.feed(text)
         yield from lines.finish()
 
     async def aiter_lines(self) -> AsyncIterator[str]:
-        lines = Lines(DEFAULT_MAX_BODY_SIZE)
+        lines = Lines(DEFAULT_MAX_BODY_SIZE, self)
         async for text in self.aiter_text():
             for line in lines.feed(text):
                 yield line
@@ -270,15 +276,15 @@ class Response:
             yield line
 
     def close(self) -> None:
-        if self.stream is not None:
-            self.stream.close()
+        if self._stream is not None:
+            self._stream.close()
 
     async def aclose(self) -> None:
         self.close()
 
     def raise_for_status(self) -> None:
         """Raise `StatusError` if the request's status rule, or else 2xx, rejects the status."""
-        ok = self.status_rule(self.status_code) if self.status_rule else 200 <= self.status_code < 300
+        ok = self._status_rule(self.status_code) if self._status_rule else 200 <= self.status_code < 300
         if not ok:
             raise status_error(self)
 
@@ -307,17 +313,19 @@ class Response:
         try:
             value: object = json.loads(self.content.decode(self.encoding).removeprefix("\ufeff"))
         except (LookupError, ValueError, RecursionError):
-            raise decoding_error("the body is not valid JSON", self.url) from None
+            error = decoding_error("the body is not valid JSON", self.url)
+            error.request, error.response = self.request, self
+            raise error from None
         return value
 
     @property
     def data(self) -> object:
         """The body in the form chosen by `response_type`; the stream itself for "stream"."""
-        if self.stream is not None:
-            return self.stream
-        if self.response_type == "bytes":
+        if self._stream is not None:
+            return self._stream
+        if self._response_type == "bytes":
             return self.content
-        if self.response_type == "text":
+        if self._response_type == "text":
             return self.text
         if not self.content:
             return None

@@ -5,8 +5,10 @@ import time
 import zlib
 
 import psutil
+import pytest
 from hyperly import AsyncClient, Client
 
+from tests.support.compressed import BROTLI_GIGABYTE, zstd_zeros
 from tests.support.server import Route, TestServer
 
 SIZE = 1024 * 1024 * 1024
@@ -46,6 +48,31 @@ async def test_gzip_gigabyte(server: TestServer) -> None:
         async for piece in r.aiter_bytes():
             if not total:
                 await asyncio.sleep(1)
+            total += len(piece)
+            if total % (64 * 1024 * 1024) < len(piece):
+                peak = max(peak, process.memory_info().rss)
+    assert total == SIZE
+    assert peak - base < BUDGET, (peak - base) // 2**20
+
+
+def deflated_zeros() -> bytes:
+    packer = zlib.compressobj(1)
+    block = bytes(1024 * 1024)
+    return b"".join(packer.compress(block) for _ in range(SIZE // len(block))) + packer.flush()
+
+
+@pytest.mark.parametrize("encoding", ["deflate", "br", "zstd"])
+def test_other_encodings_gigabyte(server: TestServer, encoding: str) -> None:
+    if encoding == "deflate":
+        body = deflated_zeros()
+    else:
+        body = BROTLI_GIGABYTE if encoding == "br" else zstd_zeros(8192)
+    url = server.route("/z", Route(headers=[("Content-Encoding", encoding)], body=body))
+    process = psutil.Process()
+    total = 0
+    base = peak = process.memory_info().rss
+    with Client().stream("GET", url) as r:
+        for piece in r.iter_bytes():
             total += len(piece)
             if total % (64 * 1024 * 1024) < len(piece):
                 peak = max(peak, process.memory_info().rss)
