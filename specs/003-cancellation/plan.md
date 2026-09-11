@@ -33,7 +33,7 @@ A `CancelToken` backed by tokio-util's `CancellationToken`. The engine races eve
 | Principle | Verdict | Note |
 |---|---|---|
 | I Secure by default | Pass | The reason never appears in messages or reprs |
-| II Genuine cancellation | **Fails for one case; owner accepted it (research 2, option A)** | Stalled uploads keep their connection for about 30 s on Linux, unknown elsewhere. See Complexity Tracking |
+| II Genuine cancellation | **Fails for one case; owner waiver per platform (research 2)** | Stalled uploads keep their connection about 30 s on Linux and unbounded on macOS and Windows (measured: still open after 600 s, 9 of 9 runs each). See Complexity Tracking |
 | III Bounded resources | Pass, same exception | The held body is bounded by that same time on Linux |
 | IV Predictable configuration | Pass | Per request only; one send path |
 | V Clean public API | Pass | `CancelToken` and `RequestCancelled`; no Rust types exposed |
@@ -99,4 +99,4 @@ docs/client.md, docs/parity-matrix.md
 
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |-----------|------------|-------------------------------------|
-| Principle II: a stalled upload's connection is not released at once (accepted by the owner, option A) | reqwest exposes neither the connection task nor the socket | Driving hyper directly would replace the transport built in 001 and 002 (research 2, option C) |
+| Principle II: a stalled upload's connection is not released at once (owner waiver 2026-12-12, per platform: Linux about 30 s, macOS and Windows unbounded) | reqwest exposes neither the connection task nor the socket (its connector's `Conn` is private), and socket options do not bound a zero-window stall on macOS or Windows | Driving hyper directly would replace the transport built in 001 and 002 (research 2, option C). Mitigation in 003: the request body is released when the request ends (T036). The socket fix is a separate follow-up feature (T039). Principle III: the leak is documented per platform with an operator note (T038). No constitution amendment is needed. |

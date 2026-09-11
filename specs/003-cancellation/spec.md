@@ -29,7 +29,8 @@ Every behaviour in this document applies to both the synchronous and the asynchr
 - Q: Is there a bound on data that still arrives after cancel? → A: No bound is promised; only that Hyperly reads no more of the request body after `cancel()` returns (edge cases).
 - Q: How is "never block the event loop" measured? → A: Against feature 002's event-loop gap limit, under a burst of cancels (FR-018, SC-007).
 - Q: What is the Ctrl-C limit on Windows? → A: 250 ms until measured; 100 ms on Linux and macOS (FR-021).
-- Q: Is memory released on cancel? → A: Yes within 1 s, except an upload body held by a stalled connection (FR-015a, SC-008).
+- Q: Is memory released on cancel? → A: Yes within 1 s, including the upload body (released when the request ends); only the connection of a stalled upload stays (FR-015a, SC-008).
+- Q: How is the stalled upload handled now that macOS and Windows measured unbounded (not released within 600 s, 9 of 9 runs each)? → A (architect review, approved by the owner 2026-12-12): exception re-approved per platform with an owner waiver in plan.md; the body is released early in 003; the socket fix is a separate follow-up feature.
 - Q: What does the error carry when cancelled between redirect hops? → A: No response, and no intermediate responses (FR-011).
 - Q: The request is fully sent and only the answer is awaited. Does `cancel()` still cut it off? → A: Yes, forcibly, in every phase and for every method.
 
@@ -195,10 +196,10 @@ A developer can cancel thousands of requests in a long-running process without i
 
 **What cancelling does**
 
-- **Stalled upload** (defined term): a request body being sent to a server that has stopped reading it. On cancel the call returns and the slot is freed at once, but the connection stays open until the operating system gives up on it (about 30 s on Linux; macOS and Windows are being measured and the documented values apply). Wherever this document says a connection is closed on cancel, it means "a stalled upload excepted". The same holds after `SendTimeout` and `DeadlineExceeded` from feature 002.
+- **Stalled upload** (defined term): a request body being sent to a server that has stopped reading it. On cancel the call returns and the slot is freed at once, but the connection stays open until the operating system gives up on it (about 30 s on Linux; measured as not released within 600 s on macOS and Windows, so there it is documented as unbounded). The request body is released as soon as the request ends, even while the connection stays open. Wherever this document says a connection is closed on cancel, it means "a stalled upload excepted". The same holds after `SendTimeout` and `DeadlineExceeded` from feature 002.
 - **FR-005**: A request whose token is already cancelled MUST fail before any network activity.
 - **FR-006**: Cancelling MUST abandon the network operation, not only the waiting, in every phase: waiting for a slot, name lookup, connecting, securing the connection, sending, awaiting headers, between redirect hops, receiving a buffered body and streaming. It is forcible in all of them and for every method: Hyperly MUST NOT wait for the server's answer, even when the whole request has been sent. A name lookup that has already started cannot be stopped: cancelling returns the call and frees the slot at once, and the lookup ends by itself, holds no connection and has its result discarded.
-- **FR-007**: A connection used by a cancelled request MUST NOT be reused if its exchange was not complete. On a shared (multiplexed) connection only the cancelled request is stopped. A connection that is not reused is closed at once (a stalled upload excepted).
+- **FR-007**: A connection used by a cancelled request MUST NOT be reused if its exchange was not complete. On a shared (multiplexed) connection only the cancelled request is stopped. A connection that is not reused is closed at once (a stalled upload excepted: on Linux within about 30 s, on macOS and Windows not bounded; the documentation says so).
 - **FR-008**: The request slot MUST be released as soon as the request is cancelled, whether or not the developer closes the response.
 - **FR-009**: Cancelling the asyncio task that awaits a request MUST keep abandoning the request, as in feature 002, and MUST NOT cancel the token or any other request sharing it. If a call's task and token are both cancelled before it returns, the caller MUST receive `asyncio.CancelledError`, whichever happened first, never wrapped or replaced; the token still reports it was cancelled and why.
 - **FR-010**: Cancelling a token after a request has completed MUST have no effect on it.
@@ -214,7 +215,7 @@ A developer can cancel thousands of requests in a long-running process without i
 **Never stuck**
 
 - **FR-015**: Cancellation MUST NOT leave any request, lock, queue or slot permanently held, whatever phase it hits and however many requests share the token. (Dio's QueuedInterceptor stalled when a request was cancelled mid-callback.)
-- **FR-015a**: On cancel, memory held for the request (the response received so far, stream buffers, the call's own state) MUST be released within 1 s, except the request body held by a stalled upload, which is released when its connection is.
+- **FR-015a**: On cancel, memory held for the request (the response received so far, stream buffers, the call's own state) MUST be released within 1 s, including the request body, which is released when the request ends even for a stalled upload (the connection and its socket buffers are not, see "Stalled upload").
 - **FR-016**: Hyperly's own waiting MUST always be interruptible by cancellation, even when every time limit is turned off.
 
 **For later features**
@@ -237,8 +238,8 @@ A developer can cancel thousands of requests in a long-running process without i
 ### Measurable Outcomes
 
 - **SC-001**: In every phase listed in FR-006, a cancelled call ends within 100 ms of `cancel()`, measured one request at a time on an otherwise idle runner; a relaxed limit on macOS Intel in CI is allowed once measured, as feature 002 does for the heartbeat.
-- **SC-002**: In 100% of in-flight cancellations on a connection of its own, the server sees that connection close within 1 s, except a stalled upload (defined before FR-006: released when the operating system gives up, about 30 s on Linux, not yet measured on macOS and Windows, and the documentation says so). For an upload to a server that is still reading, the 1 s starts when the server has read the data already sent.
-- **SC-003**: After 5,000 cancelled requests and closing the clients (for stalled uploads, after the release time in SC-002), connections, open files, threads and tasks are back to their starting counts. Threads of a name lookup still running at cancel time are counted once that lookup has ended.
+- **SC-002**: In 100% of in-flight cancellations on a connection of its own, the server sees that connection close within 1 s, except a stalled upload (defined before FR-006: released when the operating system gives up, about 30 s on Linux; on macOS and Windows not released within 600 s in the measurements, so no bound is promised there, and the documentation says so with an operator note). For an upload to a server that is still reading, the 1 s starts when the server has read the data already sent.
+- **SC-003**: After 5,000 cancelled requests and closing the clients (on Linux, for stalled uploads, after the release time in SC-002; on macOS and Windows, stalled uploads are excluded from the counts), connections, open files, threads and tasks are back to their starting counts. Threads of a name lookup still running at cancel time are counted once that lookup has ended.
 - **SC-004**: 10,000 timed collisions of cancel, completion and timeout give no crash, no hang and no call ending twice.
 - **SC-005**: Making 10,000 requests with one never-cancelled token adds no more than 1 MiB over the same without a token.
 - **SC-006**: Every acceptance scenario holds for both clients where it applies, on standard and free-threaded Python.

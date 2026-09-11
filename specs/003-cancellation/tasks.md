@@ -91,6 +91,13 @@
 - [ ] T029 [US8] Add the stalled-upload test to `tests/integration/test_cancel_leaks.py`: a server in never-reads mode, a 32 MiB upload cancelled; the slot is freed at once and the socket is gone by 45 s (research 2: about 30 s on Linux), marked slow, as the amended SC-002 and SC-003 allow. Assert that at cancel time the call has returned and the slot is free, and that memory is back to baseline by 45 s (FR-015a, "Stalled upload"). Check: passes on Linux; skipped elsewhere until T035.
 - [ ] T030 [US8] Fix any leak the tests above expose in `src/cancel.rs` or `src/engine.rs`. Check: T028 passes with no tolerance added beyond the stalled-upload case.
 
+## Phase 10a: Stalled-upload mitigation (architect review, owner-approved 2026-12-12)
+
+- [ ] T036 [US8] Release the request body when the request ends: make `Tracked.rest` in `src/engine.rs` an `Arc<Mutex<Bytes>>` and empty it on cancel, timeout and error, so a stalled upload keeps its socket but not its memory. Add a Rust unit test that the shared buffer is empty after the request future is dropped. Check: the unit test passes; memory is back to baseline within 1 s after cancelling a 32 MiB stalled upload (FR-015a). Needs T012.
+- [ ] T037 [US8] Extend the T029 stalled-upload test per platform: Linux asserts the socket is closed by 45 s; macOS and Windows assert only that the call returned, the slot is free and memory is released, and that the socket is still open at 60 s is recorded, not required. Check: passes on Linux; the other platforms' expectations are set from the probe numbers in T035.
+- [ ] T038 [P] Document the stalled-upload limit per platform in `docs/client.md` (Linux about 30 s, macOS and Windows unbounded) with an operator note on how to bound it outside Hyperly (server-side idle timeouts, a proxy in front). Check: every number cites the probe run in research.md section 2.
+- [ ] T039 [P] Add the follow-up stub `specs/004-stalled-upload-socket/README.md` (goal: bound the socket release on macOS and Windows; options: drive hyper directly or a custom connector) and a parity-matrix entry in `docs/parity-matrix.md`. Check: the stub states the measured numbers and the parity test passes.
+
 ## Phase 11: Polish
 
 - [ ] T031 [P] Add a Cancellation section to `docs/client.md`: token, error, outcome precedence, what cancellation cannot undo (stalled uploads, name lookups, delivered data), thread safety, how task cancel differs from token cancel, that the stalled-upload leak also affects `SendTimeout` and `DeadlineExceeded` from 002, the name-lookup caveat and its bound (check the blocking-thread pool size first), the "no size limit is promised" statement about data still arriving after a cancel, the per-OS Ctrl-C limits, differences from Dio (FR-020, Constitution X). Check: the docs test (if any) passes and every claim has a test named in the text.
@@ -101,6 +108,7 @@
 
 ## Dependencies
 
+- T036 needs T012; T037 needs T029 and T036; T038 and T039 can come after T035.
 - Phase 1 → Phase 2 → stories. T003 before T004; T005 and T006 are independent of both.
 - US1 first (T009 is needed by all other stories). US2 and US3 both edit `src/engine.rs` and `_client.py`: do US2 first, then US3. US4 needs US2 and US3. US5 needs US2 and US3. US6 needs US2 (T012). US7 needs US4. US8 last.
 - Tests inside a story are written before its implementation task. Every story test runs on both clients and on the free-threaded build where it applies (SC-006).
@@ -118,4 +126,4 @@
 - Then the other P1 stories (US2 to US4), which make cancellation real; then P2, then P3 and polish.
 - T035 needs your approval and GitHub; everything else is local.
 
-Total tasks: 35.
+Total tasks: 39.
