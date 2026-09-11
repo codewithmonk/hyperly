@@ -79,8 +79,8 @@
 **Goal**: every call ends once with one allowed outcome.
 **Independent test**: `uv run pytest tests/integration/test_cancel_race.py`
 
-- [ ] T026 [US7] Write `tests/integration/test_cancel_race.py`: a barrier releases cancel and the server's response (or a time limit) at the same moment; 10,000 repeats; each call ends exactly once with an outcome from data-model "Outcome precedence", no panic, no hang (SC-004). Check: runs under 120 s; fix `src/engine.rs` or `python/hyperly/_client.py` for any outcome not in the allowed set.
-- [ ] T027 [US7] Add the "returned before cancel returns" test to `tests/integration/test_cancel_race.py`: a call that has not returned when `cancel()` returns raises cancellation (FR-014, clarification 2). Check: 1,000 repeats with no violation.
+- [X] T026 [US7] Write `tests/integration/test_cancel_race.py`: a barrier releases cancel and the server's response (or a time limit) at the same moment; 10,000 repeats; each call ends exactly once with an outcome from data-model "Outcome precedence", no panic, no hang (SC-004). Check: runs under 120 s; fix `src/engine.rs` or `python/hyperly/_client.py` for any outcome not in the allowed set. Done: three tests (10,000 barrier-released cancel/reply pairs; 1,000 cancels within 3 ms of a receive limit; the FR-014 rule below); no outcome outside the allowed set appeared, so no code change was needed. The file adds about 65 s to the suite (full suite now about 150 s).
+- [X] T027 [US7] Add the "returned before cancel returns" test to `tests/integration/test_cancel_race.py`: a call that has not returned when `cancel()` returns raises cancellation (FR-014, clarification 2). Check: 1,000 repeats with no violation.
 
 ## Phase 10: User Story 8 — Leave nothing behind (P3)
 
