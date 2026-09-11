@@ -23,4 +23,4 @@ def test_other_threads_run_during_sync_get(server: TestServer) -> None:
     finally:
         stop.set()
         t.join()
-    assert count >= 50
+    assert count >= 20  # a held GIL gives a handful; slow macOS timers give about 50

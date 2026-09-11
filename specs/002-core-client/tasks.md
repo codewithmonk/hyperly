@@ -88,7 +88,7 @@ Only the shared send path and a test server that can see requests. Everything el
 
 ### Spikes (research section 5), before the compression tasks
 
-- [ ] T024 [US3] Spike S3: enable reqwest features `gzip`, `brotli`, `zstd`, `deflate` and confirm `zstd-sys` builds on every CI target (musl through `scripts/musl.sh` locally; the rest through a CI run the owner approves). File: `Cargo.toml`, `specs/002-core-client/research.md`. Accept: `cargo deny check` passes and research.md has a "Spike S3 result" section per target.
+- [X] T024 [US3] Spike S3: enable reqwest features `gzip`, `brotli`, `zstd`, `deflate` and confirm `zstd-sys` builds on every CI target (musl through `scripts/musl.sh` locally; the rest through a CI run the owner approves). File: `Cargo.toml`, `specs/002-core-client/research.md`. Accept: `cargo deny check` passes and research.md has a "Spike S3 result" section per target.
 - [X] T025 [US3] Spike S2: show that truncated and corrupt gzip, deflate, br and zstd bodies raise through reqwest's decoders and never end short; record the result. File: `specs/002-core-client/research.md`. Accept: research.md has a "Spike S2 result" section with pass or fail per encoding.
 
 ### Tests
