@@ -10,7 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 from hyperly import _config, _native
 from hyperly._build import HeaderInput, add_query, build_url, encode_body
 from hyperly._config import DEFAULT_TIMEOUT, UNSET, Settings, StatusRule, Unset, invalid
-from hyperly._models import Headers, Request, Response, status_error
+from hyperly._models import Headers, Redirect, Request, Response, status_error
 
 _TIMEOUTS = ("timeout", "connect_timeout", "send_timeout", "receive_timeout")
 
@@ -42,11 +42,16 @@ class RequestOptions(TypedDict, total=False):
     response_type: str
     validate_status: StatusRule | None
     receive_error_body: bool
+    follow_redirects: bool
+    max_redirects: int
+    allow_https_downgrade: bool
+    allow_cross_origin_auth: bool
 
 
 type _Headers = list[tuple[str, bytes]]
 type _Limits = tuple[float | None, float | None, float | None, float | None]
-type _Send = tuple[str, str, _Headers, _Headers, str | None, bytes | None, _Limits]
+type _Redirects = tuple[bool, int, bool, bool, list[str]]
+type _Send = tuple[str, str, _Headers, _Headers, str | None, bytes | None, _Limits, _Redirects]
 
 
 class _Call(NamedTuple):
@@ -79,8 +84,19 @@ def _prepare(settings: Settings, method: object, url: object, options: RequestOp
     if content_type is not None and not any(n.lower() == "content-type" for n, _ in headers + scoped):
         headers.append(("content-type", content_type.encode()))
     rule = _config.validate_status(options.get("validate_status", settings.validate_status))
-    error_body = _config.receive_error_body(options.get("receive_error_body", settings.receive_error_body))
-    send = (method, full, headers, scoped, settings.base_url, body, limits)
+    error_body = _config.flag(options.get("receive_error_body", settings.receive_error_body), "receive_error_body")
+    redirects = (
+        _config.flag(options.get("follow_redirects", settings.follow_redirects), "follow_redirects"),
+        _config.max_redirects(options.get("max_redirects", settings.max_redirects)),
+        _config.flag(
+            options.get("allow_https_downgrade", settings.allow_https_downgrade), "allow_https_downgrade"
+        ),
+        _config.flag(
+            options.get("allow_cross_origin_auth", settings.allow_cross_origin_auth), "allow_cross_origin_auth"
+        ),
+        sorted(sensitive),
+    )
+    send = (method, full, headers, scoped, settings.base_url, body, limits, redirects)
     return _Call(send, limit, kind, rule, error_body)
 
 
@@ -92,7 +108,7 @@ def _settings(*args: object) -> Settings:
 
 def _unsent(call: _Call) -> Request | None:
     """The request as built, for errors raised before there is a response."""
-    method, url, headers, _, _, body, _ = call.send
+    method, url, headers, _, _, body, _, _ = call.send
     try:
         parts = urlsplit(url)
     except ValueError:  # a URL too broken to describe; the engine's error stands alone
@@ -102,7 +118,7 @@ def _unsent(call: _Call) -> Request | None:
 
 
 def _sent(handle: _native.ResponseHandle, call: _Call) -> Request:
-    return Request(handle.method, handle.url, Headers(handle.sent_headers), call.send[5])
+    return Request(handle.method, handle.request_url, Headers(handle.sent_headers), call.send[5])
 
 
 def _response(handle: _native.ResponseHandle, call: _Call, content: bytes, started: float) -> Response:
@@ -114,6 +130,7 @@ def _response(handle: _native.ResponseHandle, call: _Call, content: bytes, start
         handle.url,
         timedelta(seconds=time.perf_counter() - started),
         _sent(handle, call),
+        history=tuple(Redirect(*hop) for hop in handle.history),
         response_type=call.kind,
         status_rule=call.rule,
     )
@@ -140,10 +157,15 @@ class Client:
         connect_timeout: float | None | Unset = UNSET,
         send_timeout: float | None | Unset = UNSET,
         receive_timeout: float | None | Unset = UNSET,
+        follow_redirects: bool = True,
+        max_redirects: int = 5,
+        allow_https_downgrade: bool = False,
+        allow_cross_origin_auth: bool = False,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
             validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
+            follow_redirects, max_redirects, allow_https_downgrade, allow_cross_origin_auth,
         )
         self._engine = _native.Engine()
 
@@ -154,6 +176,8 @@ class Client:
             handle = self._engine.send_blocking(*call.send)
         except _native.HyperlyError as e:
             e.request = _unsent(call)
+            if e.history:  # plain tuples from the engine
+                e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
             raise
         try:
             rejected = call.rule is not None and not call.rule(handle.status)
@@ -228,10 +252,15 @@ class AsyncClient:
         connect_timeout: float | None | Unset = UNSET,
         send_timeout: float | None | Unset = UNSET,
         receive_timeout: float | None | Unset = UNSET,
+        follow_redirects: bool = True,
+        max_redirects: int = 5,
+        allow_https_downgrade: bool = False,
+        allow_cross_origin_auth: bool = False,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
             validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
+            follow_redirects, max_redirects, allow_https_downgrade, allow_cross_origin_auth,
         )
         self._engine = _native.Engine()
 
@@ -242,6 +271,8 @@ class AsyncClient:
             handle = await self._engine.send_async(*call.send)
         except _native.HyperlyError as e:
             e.request = _unsent(call)
+            if e.history:  # plain tuples from the engine
+                e.history = tuple(Redirect(*hop) for hop in e.history)  # type: ignore[misc]
             raise
         try:
             rejected = call.rule is not None and not call.rule(handle.status)

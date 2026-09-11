@@ -15,6 +15,7 @@ create_exception!(hyperly, DnsError, TransportError);
 create_exception!(hyperly, ConnectError, TransportError);
 create_exception!(hyperly, TlsError, ConnectError);
 create_exception!(hyperly, StatusError, HyperlyError);
+create_exception!(hyperly, RedirectError, HyperlyError);
 
 static TIMEOUT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
@@ -76,6 +77,7 @@ pub enum Kind {
     Deadline,
     Transport,
     Decoding,
+    Redirect,
     Closed,
 }
 
@@ -86,6 +88,8 @@ pub struct EngineError {
     pub kind: Kind,
     pub host: Option<String>,
     pub message: String,
+    /// (status, URL requested, destination) per hop; redirect errors only.
+    pub history: Vec<(u16, String, String)>,
 }
 
 impl EngineError {
@@ -99,6 +103,7 @@ impl EngineError {
             kind,
             host: host.map(str::to_owned),
             message,
+            history: Vec::new(),
         }
     }
 
@@ -122,12 +127,16 @@ impl EngineError {
                 Kind::Deadline => limit_type(py, 3)?.clone(),
                 Kind::Transport => TransportError::type_object(py),
                 Kind::Decoding => DecodingError::type_object(py),
+                Kind::Redirect => RedirectError::type_object(py),
                 Kind::Closed => HyperlyError::type_object(py),
             };
             let e = ty.call1((&self.message,))?;
             e.setattr("category", cat)?;
             e.setattr("host", self.host.as_deref())?;
             e.setattr("message", &self.message)?;
+            if self.kind == Kind::Redirect {
+                e.setattr("history", &self.history)?;
+            }
             Ok(e)
         })();
         match built {
@@ -151,6 +160,7 @@ fn category(kind: &Kind) -> &'static str {
         | Kind::Deadline => "timeout",
         Kind::Transport => "transport",
         Kind::Decoding => "decoding",
+        Kind::Redirect => "redirect",
         Kind::Closed => "closed",
     }
 }
@@ -217,10 +227,12 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ConnectError", py.get_type::<ConnectError>())?;
     m.add("TlsError", py.get_type::<TlsError>())?;
     m.add("StatusError", py.get_type::<StatusError>())?;
+    m.add("RedirectError", py.get_type::<RedirectError>())?;
     // Defaults for every error; the client fills them in where a request or response exists.
     let base = py.get_type::<HyperlyError>();
     base.setattr("request", py.None())?;
     base.setattr("response", py.None())?;
+    base.setattr("history", PyTuple::empty(py))?;
     m.add("TimeoutError", timeout_type(py)?)?;
     for (index, name) in LIMITS.iter().enumerate() {
         m.add(*name, limit_type(py, index)?)?;

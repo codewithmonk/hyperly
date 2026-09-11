@@ -19,8 +19,8 @@ def url_for(server: TestServer, status: int, body: bytes = b"why") -> str:
 @pytest.mark.parametrize("status", [200, 302, 404, 500])
 async def test_nothing_is_raised_by_default(server: TestServer, status: int) -> None:
     url = url_for(server, status)
-    assert Client().get(url).status_code == status
-    assert (await AsyncClient().get(url)).status_code == status
+    assert Client().get(url, follow_redirects=False).status_code == status
+    assert (await AsyncClient().get(url, follow_redirects=False)).status_code == status
 
 
 async def test_rule_decides(server: TestServer) -> None:
@@ -48,7 +48,7 @@ def test_request_rule_replaces_or_disables_the_client_rule(server: TestServer) -
 def test_raise_for_status_without_a_rule(server: TestServer, status: int) -> None:
     if status == 101:
         pytest.skip("a 101 switches protocols; it is not a readable response")
-    r = Client().get(url_for(server, status))
+    r = Client().get(url_for(server, status), follow_redirects=False)
     with pytest.raises(StatusError) as caught:
         r.raise_for_status()
     assert caught.value.response is r and caught.value.request is r.request

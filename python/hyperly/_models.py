@@ -61,11 +61,14 @@ class Request:
         return f"Request({self.method} {_without_query(self.url)})"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class Redirect:
     status_code: int
     url: str
     location: str
+
+    def __repr__(self) -> str:
+        return f"Redirect({self.status_code} {_without_query(self.url)} -> {_without_query(self.location)})"
 
 
 def decoding_error(detail: str, url: str) -> _native.DecodingError:

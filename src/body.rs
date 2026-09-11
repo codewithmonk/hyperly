@@ -32,7 +32,7 @@ pub struct Tracked {
 }
 
 impl Tracked {
-    pub fn new(body: Vec<u8>) -> (Self, Progress) {
+    pub fn new(body: impl Into<Bytes>) -> (Self, Progress) {
         let progress = Progress::default();
         let tracked = Tracked {
             rest: body.into(),

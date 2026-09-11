@@ -129,12 +129,6 @@ def validate_status(value: object) -> StatusRule | None:
     return value
 
 
-def receive_error_body(value: object) -> bool:
-    if not isinstance(value, bool):
-        raise invalid("receive_error_body must be True or False")
-    return value
-
-
 def timeout(value: object, name: str = "timeout") -> Timeout:
     if value is None or value is UNSET:
         return value
@@ -147,6 +141,18 @@ def timeout(value: object, name: str = "timeout") -> Timeout:
     if not finite or not 0 < value <= MAX_TIMEOUT:
         raise invalid(f"{name} must be greater than 0 and at most {MAX_TIMEOUT:g} seconds")
     return float(value)
+
+
+def flag(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise invalid(f"{name} must be True or False")
+    return value
+
+
+def max_redirects(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2**32 - 1:
+        raise invalid("max_redirects must be an integer of at least 0")
+    return value
 
 
 def sensitive_headers(value: object) -> frozenset[str]:
@@ -175,6 +181,10 @@ class Settings:
     connect_timeout: Timeout = UNSET
     send_timeout: Timeout = UNSET
     receive_timeout: Timeout = UNSET
+    follow_redirects: bool = True
+    max_redirects: int = 5
+    allow_https_downgrade: bool = False
+    allow_cross_origin_auth: bool = False
 
 
 def settings(
@@ -191,6 +201,10 @@ def settings(
     connect: object,
     send: object,
     receive: object,
+    follow: object,
+    most: object,
+    downgrade: object,
+    cross_origin: object,
 ) -> Settings:
     if params is not None and not isinstance(params, Mapping):
         raise invalid("params must be a mapping")
@@ -203,9 +217,13 @@ def settings(
         response_type=response_type(kind),
         max_body_size=max_body_size(limit),
         validate_status=validate_status(rule),
-        receive_error_body=receive_error_body(error_body),
+        receive_error_body=flag(error_body, "receive_error_body"),
         timeout=timeout(total),
         connect_timeout=timeout(connect, "connect_timeout"),
         send_timeout=timeout(send, "send_timeout"),
         receive_timeout=timeout(receive, "receive_timeout"),
+        follow_redirects=flag(follow, "follow_redirects"),
+        max_redirects=max_redirects(most),
+        allow_https_downgrade=flag(downgrade, "allow_https_downgrade"),
+        allow_cross_origin_auth=flag(cross_origin, "allow_cross_origin_auth"),
     )

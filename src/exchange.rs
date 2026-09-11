@@ -1,7 +1,10 @@
 use crate::body::{Progress, Tracked};
 use crate::connect::{ConnectLimit, Connecting, CONNECTING};
 use crate::error::{map_body_error, map_reqwest_error, EngineError, Kind};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION};
+use crate::redirect::{destination, is_downgrade, is_redirect, next_method, strip, Policy};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT_ENCODING, AUTHORIZATION, LOCATION,
+};
 use reqwest::{Method, Url};
 use std::future::Future;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ pub struct SendSpec {
     pub body: Option<Vec<u8>>,
     /// (total, connect, send, receive) in seconds.
     pub limits: Limits,
+    pub redirects: Policy,
 }
 
 pub type Limits = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
@@ -50,13 +54,17 @@ pub fn build_clients() -> Result<Clients, reqwest::Error> {
     })
 }
 
-/// What was sent and the response head that came back.
+/// What was asked for and the final response head that came back.
 #[derive(Debug)]
 pub struct Sent {
     pub response: reqwest::Response,
     pub host: String,
+    /// The original request; later hops may differ.
     pub method: String,
+    pub url: String,
     pub headers: Vec<(String, String)>,
+    pub final_method: String,
+    pub history: Vec<(u16, String, String)>,
     /// Still apply while the body is read.
     pub receive: Option<Duration>,
     pub deadline: Option<Instant>,
@@ -171,14 +179,6 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
     if !url.username().is_empty() || url.password().is_some() {
         scoped.remove(AUTHORIZATION); // credentials in the URL are the more specific ones
     }
-    let as_sent = method == Method::HEAD
-        || headers.contains_key(ACCEPT_ENCODING)
-        || scoped.contains_key(ACCEPT_ENCODING);
-    let client = if as_sent {
-        &clients.raw
-    } else {
-        &clients.decoding
-    };
     let (total, connect, send_limit, receive) = spec.limits;
     let (connect, send_limit, receive) = (
         duration(connect)?,
@@ -187,42 +187,115 @@ pub async fn send(clients: &Clients, spec: SendSpec) -> Result<Sent, EngineError
     );
     let deadline = duration(total)?.map(|d| Instant::now() + d);
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
-    let mut request = client.request(method, url).headers(scoped).headers(headers);
-    let mut progress = None;
-    if let Some(body) = spec.body {
-        // An empty body is never polled, so it has no send phase to track.
-        request = if body.is_empty() {
-            request.body(body)
+    let first = clients
+        .decoding
+        .request(method, url)
+        .headers(scoped)
+        .headers(headers)
+        .build()
+        .map_err(|e| map_reqwest_error(&e, &host))?;
+    let (mut method, mut url) = (first.method().clone(), first.url().clone());
+    let mut headers = first.headers().clone();
+    let original = (method.to_string(), url.to_string(), pairs(&headers));
+    let mut body = spec.body.map(bytes::Bytes::from);
+    let mut host = host;
+    let mut history = Vec::new();
+    let policy = spec.redirects;
+
+    loop {
+        let as_sent = method == Method::HEAD || headers.contains_key(ACCEPT_ENCODING);
+        let client = if as_sent {
+            &clients.raw
         } else {
-            let (tracked, sending) = Tracked::new(body);
-            progress = Some(sending);
-            request.body(reqwest::Body::wrap(tracked))
+            &clients.decoding
         };
+        let mut request = reqwest::Request::new(method.clone(), url.clone());
+        *request.headers_mut() = headers.clone();
+        let mut progress = None;
+        if let Some(body) = body.clone() {
+            // An empty body is never polled, so it has no send phase to track.
+            *request.body_mut() = Some(if body.is_empty() {
+                body.into()
+            } else {
+                let (tracked, sending) = Tracked::new(body);
+                progress = Some(sending);
+                reqwest::Body::wrap(tracked)
+            });
+        }
+        let connecting = Connecting::new(connect);
+        let exchange = CONNECTING.scope(Arc::clone(&connecting), client.execute(request));
+        let mut response = limited(
+            exchange,
+            &connecting,
+            progress,
+            send_limit,
+            receive,
+            deadline,
+            &host,
+        )
+        .await?
+        .map_err(|e| map_reqwest_error(&e, &host))?;
+
+        let status = response.status().as_u16();
+        if !policy.follow || !is_redirect(status) {
+            return Ok(Sent {
+                response,
+                host,
+                method: original.0,
+                url: original.1,
+                headers: original.2,
+                final_method: method.to_string(),
+                history,
+                receive,
+                deadline,
+            });
+        }
+        let refuse = |detail, history| {
+            let mut e = EngineError::new(Kind::Redirect, Some(&host), detail);
+            e.history = history;
+            e
+        };
+        let location = response.headers().get(LOCATION).map(HeaderValue::as_bytes);
+        let to = match destination(&url, location) {
+            Ok(to) => to,
+            Err(detail) => return Err(refuse(detail, history)),
+        };
+        history.push((status, url.to_string(), to.to_string()));
+        if history.len() > policy.max as usize {
+            return Err(refuse("too many redirects", history));
+        }
+        if is_downgrade(&url, &to) && !policy.allow_downgrade {
+            return Err(refuse("refused a redirect from https to http", history));
+        }
+        let (next, drop_body) = next_method(status, &method);
+        strip(&mut headers, &url, &to, drop_body, &policy);
+        if drop_body {
+            body = None;
+        }
+        drain(&mut response, &host, receive, deadline).await;
+        host = to.host_str().unwrap_or_default().to_owned();
+        (method, url) = (next, to);
     }
-    let request = request.build().map_err(|e| map_reqwest_error(&e, &host))?;
-    let method = request.method().to_string();
-    let headers = pairs(request.headers());
-    let connecting = Connecting::new(connect);
-    let exchange = CONNECTING.scope(Arc::clone(&connecting), client.execute(request));
-    let response = limited(
-        exchange,
-        &connecting,
-        progress,
-        send_limit,
-        receive,
-        deadline,
-        &host,
-    )
-    .await?
-    .map_err(|e| map_reqwest_error(&e, &host))?;
-    Ok(Sent {
-        response,
-        host,
-        method,
-        headers,
-        receive,
-        deadline,
-    })
+}
+
+/// Reads a small redirect body so the connection can be reused; a large one is abandoned.
+async fn drain(
+    response: &mut reqwest::Response,
+    host: &str,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) {
+    const MOST: usize = 64 * 1024;
+    if response.content_length().is_some_and(|n| n > MOST as u64) {
+        return;
+    }
+    let mut read = 0;
+    while let Ok(Some(chunk)) = read_chunk(response, host, receive, deadline).await {
+        read += chunk.len();
+        if read > MOST {
+            return;
+        }
+    }
 }
 
 fn latin1(b: &[u8]) -> String {
@@ -307,6 +380,13 @@ mod tests {
             scope_url: None,
             body: None,
             limits: (None, None, None, None),
+            redirects: Policy {
+                follow: false,
+                max: 0,
+                allow_downgrade: false,
+                allow_cross_origin_auth: false,
+                sensitive: vec![],
+            },
         }
     }
 
