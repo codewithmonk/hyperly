@@ -1,0 +1,33 @@
+name: probe-stalled-upload
+# Measures how long a client socket stays open after an upload to a server that stopped reading
+# is ended (specs/003-cancellation/research.md section 2). Runs on pushes to the 003 branch that
+# touch the probe, and on demand once this file is on the default branch.
+on:
+  push:
+    branches: [003-cancellation]
+    paths:
+      - scripts/probe_stalled_upload.py
+      - .github/workflows/probe-stalled-upload.yml
+  workflow_dispatch:
+
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}  # macOS runners queue unpredictably, as in ci.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, macos-latest, windows-latest]
+    env:
+      AWS_LC_SYS_PREBUILT_NASM: ${{ startsWith(matrix.os, 'windows') && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.13
+      - run: uv sync --group dev --python 3.13  # also builds and installs hyperly (editable)
+      - name: Measure (3 runs, up to 10 minutes each)
+        run: uv run python scripts/probe_stalled_upload.py --runs 3 --cap 600
