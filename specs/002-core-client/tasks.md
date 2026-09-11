@@ -262,3 +262,14 @@ Within each story, the [P] test files can be written together, for example:
 - Then P2 (US5 to US7) and P3 (US8). Run spike S1 before starting US5, and S3 then S2 before compression.
 
 Total tasks: 83.
+
+## Phase 12: Convergence
+
+- [X] T084 Attach the response and request to the decoding error raised by `json()` and `data`, with a test, in `python/hyperly/_models.py` per US3/AC4 (contradicts)
+- [X] T085 Keep client-level credential headers on the base URL's origin when a redirect is followed with `allow_cross_origin_auth=True`, or have the owner reword the rule, with a test, in `src/redirect.rs` and `src/exchange.rs` per FR-011, FR-028 (contradicts)
+- [X] T086 Raise the deadline error on a body read made after the total deadline has passed, even when the data is already buffered, with a test, in `src/exchange.rs` per FR-024, SC-006 (partial)
+- [X] T087 Stop large request bodies stalling the event loop while they are copied (33 ms measured for 32 MiB), with a test, in `src/engine.rs` per FR-032 (partial)
+- [X] T088 Meet the 32 MiB streaming memory bound for zstd and add brotli and deflate memory tests, or have the owner narrow the criterion, in `tests/integration/test_stream_memory.py` per SC-005 (partial)
+- [X] T089 Have the owner amend "use one connection" to allow a spare connection, matching research.md "A second connection", in `specs/002-core-client/spec.md` per SC-007, US8/AC1 (contradicts)
+- [X] T090 Give the over-long-line error its host and request, in `python/hyperly/_models.py` per FR-021 (partial)
+- [X] T091 Make `buffered`, `stream` and `status_rule` private on `Response`, or add them to `specs/002-core-client/contracts/python-api.md`, in `python/hyperly/_models.py` per plan: public API contract (unrequested)

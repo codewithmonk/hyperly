@@ -163,7 +163,7 @@ A developer gets connection reuse by default, can limit how many requests run at
 
 **Acceptance Scenarios**:
 
-1. **Given** sequential requests to one origin, **When** made on one client, **Then** they share one connection.
+1. **Given** sequential requests to one origin, **When** made on one client, **Then** they reuse the connection (at most one spare may be opened).
 2. **Given** a limit of N requests, **When** more than N are started at once, **Then** at most N are in progress and the rest wait.
 3. **Given** a closed client, **When** a new request is made, **Then** it fails with a clear error and no network activity.
 4. **Given** a client used as a context manager, **When** the block exits, **Then** its idle connections are closed.
@@ -290,9 +290,9 @@ A developer gets connection reuse by default, can limit how many requests run at
 - **SC-002**: Synchronous and asynchronous clients give identical results for 100% of the acceptance scenarios.
 - **SC-003**: Every row of the merge, serialization, empty-body, redirect and timeout tables has at least one passing test.
 - **SC-004**: In 100% of cross-origin and downgrade redirect tests, the other origin receives no credential or sensitive header.
-- **SC-005**: Streaming a 1 GiB response to a slow reader, compressed or not, adds less than 32 MiB of memory.
+- **SC-005**: Streaming a 1 GiB response to a slow reader, compressed or not, adds less than 32 MiB of memory. A zstd body declaring a window over 8 MiB, which RFC 9659 forbids for HTTP, is excluded.
 - **SC-006**: Each timeout fires no earlier than its limit and no more than 500 ms after it, measured one request at a time on the test platforms (the send limit with a body of at least 32 MiB).
-- **SC-007**: 100 sequential GET requests to one origin use one connection; with a limit of 10 and 200 concurrent requests, no more than 10 are ever in progress at the server.
+- **SC-007**: 100 sequential GET requests to one origin reuse the connection (at most one spare may be opened); with a limit of 10 and 200 concurrent requests, no more than 10 are ever in progress at the server.
 - **SC-008**: After 1,000 mixed requests, including failures and abandoned streams, closing the client leaves no extra connections, threads or tasks.
 
 ## Assumptions

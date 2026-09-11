@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -115,3 +116,16 @@ def test_bad_values(name: str, value: Any) -> None:
         Client(**{name: value})
     with pytest.raises(InvalidRequestError):
         Client().get("http://127.0.0.1:1/", **{name: value})
+
+
+async def test_reading_after_the_deadline_fails_even_if_data_is_waiting(server: TestServer) -> None:
+    url = server.route("/ready", Route(body=b"x" * 2000))
+    with Client().stream("GET", url, timeout=0.3) as response:
+        time.sleep(0.5)  # noqa: ASYNC251  (the sync client half)
+        with pytest.raises(DeadlineExceeded):
+            list(response.iter_bytes())
+    async with AsyncClient().stream("GET", url, timeout=0.3) as response:
+        await asyncio.sleep(0.5)
+        with pytest.raises(DeadlineExceeded):
+            async for _ in response.aiter_bytes():
+                pass

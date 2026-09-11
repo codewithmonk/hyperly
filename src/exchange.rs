@@ -19,7 +19,7 @@ pub struct SendSpec {
     /// Client credential headers: sent only to `scope_url`'s origin (everywhere without one).
     pub scoped_headers: Vec<(String, Vec<u8>)>,
     pub scope_url: Option<String>,
-    pub body: Option<Vec<u8>>,
+    pub body: Option<bytes::Bytes>,
     /// (total, connect, send, receive) in seconds.
     pub limits: Limits,
     pub redirects: Policy,
@@ -243,6 +243,7 @@ pub async fn send(
     let permit = slot(slots, connect, deadline, &host).await?;
     // The first hop's connect limit is what the wait for a slot left over.
     let mut hop_connect = connect.map(|limit| limit.saturating_sub(waiting.elapsed()));
+    let client_only: Vec<HeaderName> = scoped.keys().cloned().collect();
     // The builder turns `user:password@` into Authorization; an explicit header replaces it.
     let first = clients
         .get(
@@ -257,7 +258,7 @@ pub async fn send(
     let (mut method, mut url) = (first.method().clone(), first.url().clone());
     let mut headers = first.headers().clone();
     let original = (method.to_string(), url.to_string(), pairs(&headers));
-    let mut body = spec.body.map(bytes::Bytes::from);
+    let mut body = spec.body;
     let mut host = host;
     let mut history = Vec::new();
     let policy = spec.redirects;
@@ -326,6 +327,12 @@ pub async fn send(
         }
         let (next, drop_body) = next_method(status, &method);
         strip(&mut headers, &url, &to, drop_body, &policy);
+        // Client credentials never leave the base URL's origin, whatever redirects may forward.
+        if !same_origin(&to, spec.scope_url.as_deref()) {
+            for name in &client_only {
+                headers.remove(name);
+            }
+        }
         if drop_body {
             body = None;
         }
@@ -386,6 +393,14 @@ pub async fn read_chunk(
     receive: Option<Duration>,
     deadline: Option<Instant>,
 ) -> Result<Option<bytes::Bytes>, EngineError> {
+    // `timeout_at` polls the read first, so data already waiting would slip past the deadline.
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        return Err(EngineError::new(
+            Kind::Deadline,
+            Some(host),
+            "total deadline exceeded",
+        ));
+    }
     let idle = receive.map(|limit| Instant::now() + limit);
     let (at, kind, detail) = match (idle, deadline) {
         (Some(i), Some(d)) if i < d => (Some(i), Kind::ReceiveTimeout, "the body stalled"),

@@ -6,6 +6,7 @@ use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
 use pyo3::ffi;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,12 @@ use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 type Headers = Vec<(String, Vec<u8>)>;
+
+/// The caller's `bytes` as the request body: held, not copied, so a large upload does not
+/// stall the event loop while it is handed over.
+fn shared(body: Option<PyBackedBytes>) -> Option<bytes::Bytes> {
+    body.map(bytes::Bytes::from_owner)
+}
 /// (follow, maximum, allow https to http, allow cross-origin credentials, sensitive names)
 type Redirects = (bool, u32, bool, bool, Vec<String>);
 
@@ -323,7 +330,7 @@ impl Engine {
         headers: Headers,
         scoped_headers: Headers,
         scope_url: Option<String>,
-        body: Option<Vec<u8>>,
+        body: Option<PyBackedBytes>,
         limits: Limits,
         redirects: Redirects,
     ) -> PyResult<ResponseHandle> {
@@ -334,7 +341,7 @@ impl Engine {
             headers,
             scoped_headers,
             scope_url,
-            body,
+            body: shared(body),
             limits,
             redirects: policy(redirects),
         };
@@ -352,7 +359,7 @@ impl Engine {
         headers: Headers,
         scoped_headers: Headers,
         scope_url: Option<String>,
-        body: Option<Vec<u8>>,
+        body: Option<PyBackedBytes>,
         limits: Limits,
         redirects: Redirects,
     ) -> PyResult<Bound<'py, PyAny>> {
@@ -363,7 +370,7 @@ impl Engine {
             headers,
             scoped_headers,
             scope_url,
-            body,
+            body: shared(body),
             limits,
             redirects: policy(redirects),
         };

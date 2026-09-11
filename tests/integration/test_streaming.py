@@ -222,3 +222,14 @@ async def test_empty_streams(server: TestServer, method: str, status: int) -> No
         assert list(r.iter_bytes()) == []
     async with AsyncClient().stream(method, url) as r:
         assert [p async for p in r.data] == []  # type: ignore[attr-defined]
+
+
+def test_over_long_line_error_has_its_context(server: TestServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("hyperly._models.DEFAULT_MAX_BODY_SIZE", 10)
+    url = server.route("/long", Route(body=b"x" * 100))
+    with Client().stream("GET", url) as response:
+        with pytest.raises(BodyTooLargeError) as caught:
+            list(response.iter_lines())
+        error = caught.value
+        assert error.host == "127.0.0.1" and "127.0.0.1" in str(error)
+        assert error.request is response.request and error.response is response
