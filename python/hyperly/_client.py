@@ -177,13 +177,17 @@ class Client:
         max_redirects: int = 5,
         allow_https_downgrade: bool = False,
         allow_cross_origin_auth: bool = False,
+        max_requests: int = 100,
+        max_idle_per_host: int = 16,
+        idle_timeout: float | None = 30.0,
+        reuse_connections: bool = True,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
             validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
             follow_redirects, max_redirects, allow_https_downgrade, allow_cross_origin_auth,
         )
-        self._engine = _native.Engine()
+        self._engine = _native.Engine(*_config.pool(max_requests, max_idle_per_host, idle_timeout, reuse_connections))
 
     def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
         started = time.perf_counter()
@@ -289,13 +293,17 @@ class AsyncClient:
         max_redirects: int = 5,
         allow_https_downgrade: bool = False,
         allow_cross_origin_auth: bool = False,
+        max_requests: int = 100,
+        max_idle_per_host: int = 16,
+        idle_timeout: float | None = 30.0,
+        reuse_connections: bool = True,
     ) -> None:
         self._settings = _settings(
             base_url, headers, params, list_style, sensitive_headers, response_type, max_body_size,
             validate_status, receive_error_body, timeout, connect_timeout, send_timeout, receive_timeout,
             follow_redirects, max_redirects, allow_https_downgrade, allow_cross_origin_auth,
         )
-        self._engine = _native.Engine()
+        self._engine = _native.Engine(*_config.pool(max_requests, max_idle_per_host, idle_timeout, reuse_connections))
 
     async def request(self, method: str, url: str, **options: Unpack[RequestOptions]) -> Response:
         started = time.perf_counter()

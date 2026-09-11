@@ -1,6 +1,6 @@
 use crate::error::{map_body_error, EngineError, Kind};
 use crate::exchange::{
-    build_clients, pairs, read_all, read_chunk, reason, send, Clients, Limits, SendSpec, Sent,
+    build_clients, pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
 };
 use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
@@ -9,6 +9,7 @@ use pyo3::types::PyBytes;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 type Headers = Vec<(String, Vec<u8>)>;
@@ -28,6 +29,8 @@ fn policy(r: Redirects) -> Policy {
 #[pyclass(frozen)]
 pub struct Engine {
     clients: Mutex<Option<Clients>>,
+    /// One permit per request in progress; closed with the client.
+    slots: Arc<Semaphore>,
 }
 
 /// A received response head; the body stays on the wire until read or closed.
@@ -56,9 +59,11 @@ pub struct ResponseHandle {
     stream: Arc<Stream>,
 }
 
+type Unread = (reqwest::Response, tokio::sync::OwnedSemaphorePermit);
+
 /// The unread body. Shared with the future of an async read, which outlives the call.
 struct Stream {
-    response: Mutex<Option<reqwest::Response>>,
+    body: Mutex<Option<Unread>>,
     closed: AtomicBool,
     read: AtomicU64,
     /// An error met while filling a batch, delivered on the next read.
@@ -84,7 +89,7 @@ impl ResponseHandle {
             receive: sent.receive,
             deadline: sent.deadline,
             stream: Arc::new(Stream {
-                response: Mutex::new(Some(sent.response)),
+                body: Mutex::new(Some((sent.response, sent.slot))),
                 closed: AtomicBool::new(false),
                 read: AtomicU64::new(0),
                 failed: Mutex::new(None),
@@ -92,20 +97,21 @@ impl ResponseHandle {
         }
     }
 
-    fn next(&self) -> Result<Option<reqwest::Response>, EngineError> {
+    fn next(&self) -> Result<Option<Unread>, EngineError> {
         if self.bodiless {
+            self.stream.body.lock().unwrap().take(); // nothing to read: free the slot
             return Ok(None);
         }
         if let Some(e) = self.stream.failed.lock().unwrap().take() {
             return Err(e);
         }
-        Ok(self.stream.response.lock().unwrap().take())
+        Ok(self.stream.body.lock().unwrap().take())
     }
 
-    fn take(&self) -> Result<reqwest::Response, EngineError> {
-        self.stream.response.lock().unwrap().take().ok_or_else(|| {
+    fn take(&self) -> Result<Unread, EngineError> {
+        self.stream.body.lock().unwrap().take().ok_or_else(|| {
             EngineError::new(
-                Kind::Closed,
+                Kind::Misuse,
                 Some(&self.host),
                 "response body already consumed",
             )
@@ -120,9 +126,10 @@ impl ResponseHandle {
         py: Python<'py>,
         max_size: Option<u64>,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let response = self.take().map_err(|e| e.into_pyerr(py))?;
+        let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
         let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
         let body = py.detach(|| {
+            let _slot = slot;
             if bodiless {
                 return Ok(Vec::new());
             }
@@ -137,10 +144,11 @@ impl ResponseHandle {
         py: Python<'py>,
         max_size: Option<u64>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let response = self.take().map_err(|e| e.into_pyerr(py))?;
+        let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
         let host = self.host.clone();
         let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let _slot = slot;
             let body = if bodiless {
                 Ok(Vec::new())
             } else {
@@ -196,7 +204,7 @@ impl ResponseHandle {
 
     fn close(&self) {
         self.stream.closed.store(true, SeqCst);
-        self.stream.response.lock().unwrap().take();
+        self.stream.body.lock().unwrap().take();
     }
 }
 
@@ -206,7 +214,7 @@ const BATCH: usize = 64 * 1024;
 /// One read; the response goes back unless it ended, failed, or was closed meanwhile.
 async fn piece(
     stream: &Stream,
-    mut response: reqwest::Response,
+    (mut response, slot): Unread,
     host: &str,
     max_total: Option<u64>,
     receive: Option<Duration>,
@@ -243,9 +251,9 @@ async fn piece(
             "body exceeds max_body_size",
         ));
     }
-    let mut slot = stream.response.lock().unwrap();
+    let mut unread = stream.body.lock().unwrap();
     if !ended && !stream.closed.load(SeqCst) {
-        *slot = Some(response);
+        *unread = Some((response, slot));
     }
     Ok(Some(chunk))
 }
@@ -254,7 +262,7 @@ impl Engine {
     fn clients(&self) -> Result<Clients, EngineError> {
         if !same_process() {
             return Err(EngineError::new(
-                Kind::Closed,
+                Kind::Misuse,
                 None,
                 "client used after fork",
             ));
@@ -273,12 +281,21 @@ impl Engine {
     #![allow(clippy::too_many_arguments)]
 
     #[new]
-    fn new() -> PyResult<Self> {
-        let c = build_clients().map_err(|_| {
+    fn new(
+        max_requests: usize,
+        max_idle_per_host: usize,
+        idle_timeout: Option<f64>,
+    ) -> PyResult<Self> {
+        let pool = Pool {
+            max_idle_per_host,
+            idle_timeout: idle_timeout.and_then(|s| Duration::try_from_secs_f64(s).ok()),
+        };
+        let c = build_clients(&pool).map_err(|_| {
             pyo3::exceptions::PyRuntimeError::new_err("could not build the HTTP client")
         })?;
         Ok(Engine {
             clients: Mutex::new(Some(c)),
+            slots: Arc::new(Semaphore::new(max_requests)),
         })
     }
 
@@ -305,7 +322,8 @@ impl Engine {
             limits,
             redirects: policy(redirects),
         };
-        py.detach(|| runtime().block_on(send(&clients, spec)))
+        let slots = Arc::clone(&self.slots);
+        py.detach(|| runtime().block_on(send(&clients, slots, spec)))
             .map(ResponseHandle::new)
             .map_err(|e| e.into_pyerr(py))
     }
@@ -333,8 +351,9 @@ impl Engine {
             limits,
             redirects: policy(redirects),
         };
+        let slots = Arc::clone(&self.slots);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            send(&clients, spec)
+            send(&clients, slots, spec)
                 .await
                 .map(ResponseHandle::new)
                 .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
@@ -343,5 +362,6 @@ impl Engine {
 
     fn close(&self) {
         self.clients.lock().unwrap().take();
+        self.slots.close(); // waiting requests fail at once; running ones keep their permits
     }
 }

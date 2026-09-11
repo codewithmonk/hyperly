@@ -209,16 +209,16 @@ Only the shared send path and a test server that can see requests. Everything el
 
 ### Tests
 
-- [ ] T067 [P] [US8] Write tests for one connection over 100 GET requests, at most 10 in progress for 200 concurrent, slot release by streams, connect limit while waiting, reuse off, a server closing an idle connection never causing a POST to be sent twice, HEAD using its own pool, and the four pool settings' validation. File: `tests/integration/test_pool.py`. Accept: `uv run pytest tests/integration/test_pool.py` collects and fails because the behaviour is missing.
-- [ ] T068 [P] [US8] Write close tests: new requests refused with `ClientClosedError` (still a `HyperlyError`), waiters fail at once, requests and streams in progress finish, context managers. File: `tests/integration/test_close.py`. Accept: `uv run pytest tests/integration/test_close.py` collects and fails because the behaviour is missing.
+- [X] T067 [P] [US8] Write tests for one connection over 100 GET requests, at most 10 in progress for 200 concurrent, slot release by streams, connect limit while waiting, reuse off, a server closing an idle connection never causing a POST to be sent twice, HEAD using its own pool, and the four pool settings' validation. File: `tests/integration/test_pool.py`. Accept: `uv run pytest tests/integration/test_pool.py` collects and fails because the behaviour is missing.
+- [X] T068 [P] [US8] Write close tests: new requests refused with `ClientClosedError` (still a `HyperlyError`), waiters fail at once, requests and streams in progress finish, context managers. File: `tests/integration/test_close.py`. Accept: `uv run pytest tests/integration/test_close.py` collects and fails because the behaviour is missing.
 
 ### Implementation
 
-- [ ] T069 [US8] Add `ClientClosedError` and raise it for a closed client. File: `src/error.rs`. Accept: `cargo test` passes and `tests/integration/test_client_lifecycle.py` still passes.
-- [ ] T070 [US8] Add the per-client semaphore: permit held by the handle, wait counted in the connect limit and deadline, semaphore closed on `close`. File: `src/engine.rs`. Accept: `cargo test` passes with a release-on-drop case.
-- [ ] T071 [US8] Take `max_requests`, `max_idle_per_host`, `idle_timeout` and reuse-off in the engine constructor. File: `src/engine.rs`, `src/exchange.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
-- [ ] T072 [US8] Add the pool settings (data-model.md CS.max_requests, CS.max_idle_per_host, CS.idle_timeout, CS.reuse_connections). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_pool.py tests/integration/test_close.py tests/integration/test_client_lifecycle.py` passes
-- [ ] T073 [US8] Document pool defaults, close behaviour and the waiting-forever case and add or update its parity rows (connection pool, close). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 8 appears in the guide, each parity row names its test file, and its examples run.
+- [X] T069 [US8] Add `ClientClosedError` and raise it for a closed client. File: `src/error.rs`. Accept: `cargo test` passes and `tests/integration/test_client_lifecycle.py` still passes.
+- [X] T070 [US8] Add the per-client semaphore: permit held by the handle, wait counted in the connect limit and deadline, semaphore closed on `close`. File: `src/engine.rs`. Accept: `cargo test` passes with a release-on-drop case.
+- [X] T071 [US8] Take `max_requests`, `max_idle_per_host`, `idle_timeout` and reuse-off in the engine constructor. File: `src/engine.rs`, `src/exchange.rs`. Accept: `cargo clippy --release -- -D warnings` passes.
+- [X] T072 [US8] Add the pool settings (data-model.md CS.max_requests, CS.max_idle_per_host, CS.idle_timeout, CS.reuse_connections). File: `python/hyperly/_config.py`, `python/hyperly/_client.py`, `python/hyperly/_native.pyi`, `python/hyperly/__init__.py`. Accept: `uv run pytest tests/integration/test_pool.py tests/integration/test_close.py tests/integration/test_client_lifecycle.py` passes
+- [X] T073 [US8] Document pool defaults, close behaviour and the waiting-forever case and add or update its parity rows (connection pool, close). File: `docs/client.md`, `docs/parity-matrix.md`. Accept: every default and failure mode of story 8 appears in the guide, each parity row names its test file, and its examples run.
 
 ---
 
