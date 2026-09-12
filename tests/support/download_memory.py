@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import itertools
 import random
 import subprocess
 import sys
@@ -67,7 +68,7 @@ async def main(url: str) -> int:
 def growth_per_round(sizes: list[int]) -> float:
     """The mean change between consecutive rounds, leaving out the single largest jump. The allocator takes a
     block in a step now and then (up to 160 MiB seen on CI) and then plateaus; a leak adds to every round."""
-    changes = [b - a for a, b in zip(sizes, sizes[1:], strict=False)]
+    changes = [b - a for a, b in itertools.pairwise(sizes)]
     changes.remove(max(changes))
     return sum(changes) / len(changes)
 
