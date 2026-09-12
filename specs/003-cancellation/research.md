@@ -42,7 +42,16 @@ When the server stops reading, hyper's connection task is blocked flushing data 
 | B. Shorter TCP user timeout | faster release on Linux only | can kill healthy but slow connections; nothing elsewhere |
 | C. Drive hyper directly instead of reqwest, owning each connection task | abort at once, everywhere | rebuilds pooling, TLS and decompression wiring; larger than this feature |
 
-**Decision**: A, accepted by the owner. Spec wording changed (SC-002, SC-003, US6 scenario 4). macOS and Windows release times are to be measured in CI and recorded here.
+**Decision**: A, accepted by the owner. Spec wording changed (SC-002, SC-003, US6 scenario 4). The CI probe (run 48865515579, ended by task cancel, `send_timeout=0.5` and `timeout=0.5`, 3 runs each) has now measured every platform:
+
+| Platform | Release of a stalled upload's socket |
+|---|---|
+| Linux (ubuntu-latest) | 30 s in 9 of 9 runs |
+| macOS arm64 (macos-latest) | still open after 600 s in 9 of 9 runs |
+| macOS Intel (macos-15-intel) | still open after 600 s in 9 of 9 runs |
+| Windows (windows-latest) | still open after 600 s in 9 of 9 runs |
+
+So the exception is unbounded on macOS and Windows. The architect review (section 13 and plan.md, Complexity Tracking) re-approved it per platform with an owner waiver, added the early body release (T036) and made the socket fix a follow-up feature (`specs/004-stalled-upload-socket`).
 
 ## 3. Interaction with the A-12 send-timeout gap
 
