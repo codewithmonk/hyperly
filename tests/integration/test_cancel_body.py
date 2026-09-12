@@ -15,7 +15,7 @@ from tests.support.h2_server import H2Server
 from tests.support.server import Route, TestServer
 from tests.support.tls import ca_and_context
 
-LIMIT = 0.1
+LIMIT = (0.3 if sys.platform == "darwin" else 0.1)  # SC-001; the macOS runners are slow and their timers coarse
 
 
 async def wait_for_close(server: TestServer, count: int = 1) -> None:

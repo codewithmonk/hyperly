@@ -23,7 +23,10 @@ def trim() -> None:
     if sys.platform == "linux":
         import ctypes
 
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except AttributeError:
+            pass  # musl has no malloc_trim and returns memory by itself
 SERVER = """
 import time
 from tests.support.server import Route, TestServer
@@ -61,7 +64,15 @@ async def main(url: str) -> int:
         if now <= base + LIMIT or time.monotonic() > end:
             break
         await asyncio.sleep(0.1)
+    # Two more rounds, for the log only: memory the allocator keeps stops growing, a leak does not.
+    later = []
+    for _ in range(2):
+        await round_of_1000()
+        gc.collect()
+        trim()
+        later.append(process.memory_info().rss // MIB)
     await client.aclose()
+    print(f"after two more rounds: {later} MiB")
     print(f"baseline {base // MIB} MiB, after {now // MIB} MiB")
     return 0 if now <= base + LIMIT else 1
 

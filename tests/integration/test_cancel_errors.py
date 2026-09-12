@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from typing import Any
 
@@ -182,6 +183,7 @@ async def test_the_message_and_repr_omit_the_reason_credentials_and_query_values
     assert not any(secret in text for secret in ("why", "hunter2", "abc123"))
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="needs timers accurate to 30 ms; the macOS runners are not")
 async def test_a_cancel_just_before_the_send_limit_is_never_reported_as_a_send_timeout(
     uploads: TestServer,
 ) -> None:

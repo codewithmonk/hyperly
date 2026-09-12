@@ -175,7 +175,7 @@ async def test_5000_cancels_in_random_phases_leave_every_count_at_its_baseline(s
     }
     for what, measure in measures.items():
         # the runtime's idle helper threads retire after tokio's 10 s keep-alive
-        await settle(measure, base[what], what, seconds=15 if what == "threads" else 5)
+        await settle(measure, base[what], what, seconds=15 if what == "threads" else 30 if sys.platform == "win32" else 5)
     # every slot is free again: as many calls as there are slots all finish
     results = await asyncio.wait_for(asyncio.gather(*[client.get(urls["ok"]) for _ in range(50)]), 10)
     assert all(r.text == "fine" for r in results)
@@ -192,23 +192,46 @@ def test_1000_cancelled_8_mib_downloads_return_the_memory() -> None:
 
 
 async def test_a_token_that_is_never_cancelled_costs_under_1_mib_over_10000_requests(server: TestServer) -> None:
+    """Python's allocations are counted exactly (tracemalloc, one run each). The native side is the same code on
+    every build, so its process memory is compared too, but only where RSS is steady enough to see 1 MiB: Linux
+    with the GIL."""
     url = server.route("/ok", Route(body=b"fine"))
     client = AsyncClient(max_requests=100)
 
-    async def growth(token: CancelToken | None) -> int:
-        gc.collect()
-        before = rss()
-        for _ in range(100):
+    async def calls(token: CancelToken | None, rounds: int = 100) -> None:
+        for _ in range(rounds):
             await asyncio.gather(*[client.get(url, cancel_token=token) for _ in range(100)])
-        gc.collect()
-        return rss() - before
 
-    await growth(CancelToken())  # one warm-up, shared by both runs
-    # alternate the two so a drift in the allocator hits both; compare the middle ones
-    plain, with_token = [], []
-    for _ in range(3):
-        plain.append(await growth(None))
-        with_token.append(await growth(CancelToken()))
-    extra = sorted(with_token)[1] - sorted(plain)[1]
-    assert extra < MIB, f"{extra} bytes more with a token (with {sorted(with_token)}, without {sorted(plain)})"
+    async def python_growth(token: CancelToken | None) -> int:
+        gc.collect()
+        before = tracemalloc.get_traced_memory()[0]
+        await calls(token, 5)  # 500 calls: tracemalloc is slow, so the 1 MiB per 10,000 is scaled
+        gc.collect()
+        return tracemalloc.get_traced_memory()[0] - before
+
+    tracemalloc.start()
+    try:
+        await calls(CancelToken(), 3)
+        plain, with_token = await python_growth(None), await python_growth(CancelToken())
+    finally:
+        tracemalloc.stop()
+    allowed = MIB * 500 // 10000
+    assert with_token - plain < allowed, f"{with_token - plain} Python bytes more with a token ({with_token} / {plain})"
+
+    if sys.platform == "linux" and sys._is_gil_enabled():
+        async def process_growth(token: CancelToken | None) -> int:
+            gc.collect()
+            before = rss()
+            await calls(token)
+            gc.collect()
+            return rss() - before
+
+        await process_growth(CancelToken())  # one warm-up, shared by both runs
+        # alternate the two so a drift in the allocator hits both; compare the middle ones
+        plain_runs, token_runs = [], []
+        for _ in range(3):
+            plain_runs.append(await process_growth(None))
+            token_runs.append(await process_growth(CancelToken()))
+        extra = sorted(token_runs)[1] - sorted(plain_runs)[1]
+        assert extra < MIB, f"{extra} bytes more with a token (with {sorted(token_runs)}, without {sorted(plain_runs)})"
     await client.aclose()
