@@ -1,6 +1,6 @@
 //! A request body that records how far the connection has taken it, for the send limit.
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -17,28 +17,42 @@ pub struct Sending {
     pub done: Option<Instant>,
 }
 
+/// How far the connection has taken the body, and what is left of it. The remainder is shared
+/// so that the request can empty it when it ends: a connection that is slow to close (a stalled
+/// upload) then keeps its socket but not the data (FR-015a).
 #[derive(Clone, Default)]
-pub struct Progress(Arc<Mutex<Sending>>);
+pub struct Progress {
+    sending: Arc<Mutex<Sending>>,
+    rest: Arc<Mutex<Bytes>>,
+}
 
 impl Progress {
     pub fn get(&self) -> Sending {
-        *self.0.lock().unwrap()
+        *self.sending.lock().unwrap()
+    }
+
+    /// Empties what has not been sent; the connection sees the end of the body.
+    pub fn release(&self) {
+        *self.rest.lock().unwrap() = Bytes::new();
     }
 }
 
 pub struct Tracked {
-    rest: Bytes,
     progress: Progress,
 }
 
 impl Tracked {
     pub fn new(body: impl Into<Bytes>) -> (Self, Progress) {
-        let progress = Progress::default();
-        let tracked = Tracked {
-            rest: body.into(),
-            progress: progress.clone(),
+        let progress = Progress {
+            sending: Arc::default(),
+            rest: Arc::new(Mutex::new(body.into())),
         };
-        (tracked, progress)
+        (
+            Tracked {
+                progress: progress.clone(),
+            },
+            progress,
+        )
     }
 }
 
@@ -47,30 +61,33 @@ impl http_body::Body for Tracked {
     type Error = Infallible;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<Option<Result<http_body::Frame<Bytes>, Infallible>>> {
-        if self.rest.is_empty() {
+        let mut rest = self.progress.rest.lock().unwrap();
+        if rest.is_empty() {
             return Poll::Ready(None);
         }
-        let length = self.rest.len().min(PIECE);
-        let piece = self.rest.split_to(length);
+        let length = rest.len().min(PIECE);
+        // Copied, not sliced: a slice would keep the whole caller's buffer alive for as long as
+        // the connection holds it, which defeats `release`.
+        let piece = Bytes::copy_from_slice(&rest[..length]);
+        rest.advance(length);
         let now = Instant::now();
-        let mut sending = self.progress.0.lock().unwrap();
+        let mut sending = self.progress.sending.lock().unwrap();
         sending.last_pull = Some(now);
-        if self.rest.is_empty() {
+        if rest.is_empty() {
             sending.done = Some(now);
         }
-        drop(sending);
         Poll::Ready(Some(Ok(http_body::Frame::data(piece))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.rest.is_empty()
+        self.progress.rest.lock().unwrap().is_empty()
     }
 
     fn size_hint(&self) -> http_body::SizeHint {
-        http_body::SizeHint::with_exact(self.rest.len() as u64)
+        http_body::SizeHint::with_exact(self.progress.rest.lock().unwrap().len() as u64)
     }
 }
 
@@ -78,6 +95,18 @@ impl http_body::Body for Tracked {
 mod tests {
     use super::*;
     use http_body::Body;
+
+    #[test]
+    fn releasing_empties_what_the_connection_has_not_taken() {
+        let (mut body, progress) = Tracked::new(vec![0; PIECE * 3]);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut body).poll_frame(&mut cx).is_ready()); // one piece taken
+        progress.release();
+        assert!(body.is_end_stream());
+        assert_eq!(body.size_hint().exact(), Some(0));
+        let frame = Pin::new(&mut body).poll_frame(&mut cx);
+        assert!(matches!(frame, Poll::Ready(None)));
+    }
 
     #[test]
     fn exact_size_and_progress() {

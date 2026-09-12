@@ -86,6 +86,18 @@ impl Clients {
     }
 }
 
+/// Empties the request body of the hop in progress when `send` fails or is dropped (a cancel):
+/// the connection may stay open for a while, but it no longer holds the data (FR-015a).
+struct ReleaseBody(Option<Progress>);
+
+impl Drop for ReleaseBody {
+    fn drop(&mut self) {
+        if let Some(progress) = &self.0 {
+            progress.release();
+        }
+    }
+}
+
 /// What was asked for and the final response head that came back.
 #[derive(Debug)]
 pub struct Sent {
@@ -268,6 +280,7 @@ pub async fn send(
     let mut headers = first.headers().clone();
     let original = (method.to_string(), url.to_string(), pairs(&headers));
     let mut body = spec.body;
+    let mut release = ReleaseBody(None);
     let mut host = host;
     let mut history = Vec::new();
     let policy = spec.redirects;
@@ -288,6 +301,7 @@ pub async fn send(
                 reqwest::Body::wrap(tracked)
             });
         }
+        release.0.clone_from(&progress); // a hop that is replaced, or a send that ends, gives its body up
         let connecting = Connecting::new(std::mem::replace(&mut hop_connect, connect));
         let exchange = CONNECTING.scope(Arc::clone(&connecting), client.execute(request));
         let mut response = limited(
@@ -304,6 +318,7 @@ pub async fn send(
 
         let status = response.status().as_u16();
         if !policy.follow || !is_redirect(status) {
+            release.0 = None; // a response is coming back: the body may still be on its way
             return Ok(Sent {
                 response,
                 slot: permit,

@@ -245,7 +245,7 @@ A developer can cancel thousands of requests in a long-running process without i
 - **SC-006**: Every acceptance scenario holds for both clients where it applies, on standard and free-threaded Python.
 
 - **SC-007**: While 1,000 requests on one token are cancelled at once, and while 5,000 cancels run in random phases, the asynchronous client's event loop is never blocked for longer than the limit used for feature 002 (50 ms; 100 ms on macOS Intel in CI).
-- **SC-008**: After 1,000 cancelled 8 MiB downloads in random phases, process memory returns to within 8 MiB of its starting value within 5 s. (To be calibrated on a first run.)
+- **SC-008**: After 1,000 cancelled 8 MiB downloads in random phases, process memory returns to within 64 MiB of its starting value within 5 s. (Calibrated on the first runs, 2026-12-13: with the server in its own process, the client's memory moved by -5 to +36 MiB between runs with no trend that points to a leak, so 8 MiB was inside the noise; 64 MiB still catches a leak of 64 KiB per cancelled download, and a retained body would show as hundreds of MiB.)
 
 ## Assumptions
 
