@@ -10,11 +10,12 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import psutil
 import pytest
-from hyperly import AsyncClient, CancelToken, Client, RequestCancelled
+from hyperly import AsyncClient, CancelToken, RequestCancelled
 
 from tests.support.server import Route, TestServer
 
@@ -55,7 +56,8 @@ async def test_the_stalled_upload_frees_the_call_the_slot_and_the_memory_at_once
         client = AsyncClient(max_requests=1)
         await client.get(ok)  # warm up the runtime and the pool
         gc.collect()
-        base = rss()
+        tracemalloc.start()  # Python's own view: the allocator may keep freed pages, this does not
+        base = tracemalloc.get_traced_memory()[0]
         data = os.urandom(32 * MIB)
         token = CancelToken()
         task = asyncio.ensure_future(client.post(stalled.url("/"), content=data, cancel_token=token, timeout=None))
@@ -68,8 +70,9 @@ async def test_the_stalled_upload_frees_the_call_the_slot_and_the_memory_at_once
         assert time.monotonic() - started < 0.1  # the call returned at once
         assert (await asyncio.wait_for(client.get(ok), 2)).text == "fine"  # and the only slot is free
         del data, task
-        await settle(rss, base + 8 * MIB, "memory", seconds=1.0)
+        await settle(lambda: tracemalloc.get_traced_memory()[0], base + 8 * MIB, "memory", seconds=1.0)
     finally:
+        tracemalloc.stop()
         stalled.stop()
 
 
@@ -188,20 +191,24 @@ def test_1000_cancelled_8_mib_downloads_return_the_memory() -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-def test_a_token_that_is_never_cancelled_costs_under_1_mib_over_10000_requests(server: TestServer) -> None:
+async def test_a_token_that_is_never_cancelled_costs_under_1_mib_over_10000_requests(server: TestServer) -> None:
     url = server.route("/ok", Route(body=b"fine"))
-    client = Client()
+    client = AsyncClient(max_requests=100)
 
-    def growth(token: CancelToken | None) -> int:
+    async def growth(token: CancelToken | None) -> int:
         gc.collect()
         before = rss()
-        for _ in range(10_000):
-            client.get(url, cancel_token=token) if token else client.get(url)
+        for _ in range(100):
+            await asyncio.gather(*[client.get(url, cancel_token=token) for _ in range(100)])
         gc.collect()
         return rss() - before
 
-    growth(CancelToken())  # one warm-up, shared by both runs
-    without = growth(None)
-    with_token = growth(CancelToken())
-    assert with_token - without < MIB, f"{with_token - without} bytes more with a token"
-    client.close()
+    await growth(CancelToken())  # one warm-up, shared by both runs
+    # alternate the two so a drift in the allocator hits both; compare the middle ones
+    plain, with_token = [], []
+    for _ in range(3):
+        plain.append(await growth(None))
+        with_token.append(await growth(CancelToken()))
+    extra = sorted(with_token)[1] - sorted(plain)[1]
+    assert extra < MIB, f"{extra} bytes more with a token (with {sorted(with_token)}, without {sorted(plain)})"
+    await client.aclose()

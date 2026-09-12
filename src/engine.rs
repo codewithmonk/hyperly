@@ -124,7 +124,10 @@ fn watch(token: CancellationToken, stream: &Arc<Stream>) {
     runtime().spawn(async move {
         if let Raced::Cancelled = race(Some(&token), done.cancelled()).await {
             if let Some(stream) = stream.upgrade() {
-                if stream.body.lock().unwrap().take().is_some() {
+                // The flag is set under the lock a reader takes the body under, so a reader
+                // never finds the body gone without the flag (it would call that misuse).
+                let mut body = stream.body.lock().unwrap();
+                if body.take().is_some() {
                     stream.cancelled.store(true, SeqCst);
                 }
             }
@@ -176,20 +179,21 @@ impl ResponseHandle {
             self.stream.body.lock().unwrap().take(); // nothing to read: free the slot
             return Ok(None);
         }
-        if self.stream.cancelled.load(SeqCst) {
-            return Err(cancelled(&self.host));
-        }
         if let Some(e) = self.stream.failed.lock().unwrap().take() {
             return Err(e);
         }
-        Ok(self.stream.body.lock().unwrap().take())
+        let taken = self.stream.body.lock().unwrap().take();
+        if taken.is_none() && self.stream.cancelled.load(SeqCst) {
+            return Err(cancelled(&self.host));
+        }
+        Ok(taken)
     }
 
     fn take(&self) -> Result<Unread, EngineError> {
-        if self.stream.cancelled.load(SeqCst) {
-            return Err(cancelled(&self.host));
-        }
         self.stream.body.lock().unwrap().take().ok_or_else(|| {
+            if self.stream.cancelled.load(SeqCst) {
+                return cancelled(&self.host);
+            }
             EngineError::new(
                 Kind::Misuse,
                 Some(&self.host),
