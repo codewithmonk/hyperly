@@ -1,13 +1,12 @@
 """SC-008, run in a fresh process so the baseline is not an earlier test's allocator state:
 ROUNDS rounds of 1,000 cancelled 8 MiB downloads in random phases must not make memory grow by more than
-MAX_SLOPE per round (the median slope across rounds). Exit code 0 on success; prints the numbers."""
+MAX_SLOPE per round (the mean change per round, leaving out the largest jump). Exit code 0 on success; prints the numbers."""
 
 from __future__ import annotations
 
 import asyncio
 import gc
 import random
-import statistics
 import subprocess
 import sys
 
@@ -15,9 +14,9 @@ import psutil
 from hyperly import AsyncClient, CancelToken
 
 MIB = 1024 * 1024
-WARMUP = 15  # the 50 open downloads fill the allocator over about 15 rounds, then it plateaus
+WARMUP = 20  # the 50 open downloads fill the allocator over about 15 rounds, then it plateaus
 ROUNDS = 25
-MAX_SLOPE = 8 * MIB  # per round of 1,000 downloads: about 8 KiB per cancelled download, see SC-008
+MAX_SLOPE = 3 * MIB  # per round of 1,000 downloads; flags a leak of about 16 KiB per cancelled download, see SC-008
 
 
 def trim() -> None:
@@ -60,16 +59,17 @@ async def main(url: str) -> int:
         await round_of_1000()
     sizes = [await round_of_1000() for _ in range(ROUNDS)]
     await client.aclose()
-    slope = median_slope(sizes)
-    print(f"memory after each round (MiB): {[s // MIB for s in sizes]}; median slope {slope / MIB:.1f} MiB per round")
+    slope = growth_per_round(sizes)
+    print(f"memory after each round (MiB): {[s // MIB for s in sizes]}; growth {slope / MIB:.1f} MiB per round")
     return 0 if slope <= MAX_SLOPE else 1
 
 
-def median_slope(sizes: list[int]) -> float:
-    """Theil-Sen: the median slope over all pairs of rounds. A step (the allocator taking a block once) moves it
-    little; memory that grows with every round moves it by the leak per round."""
-    slopes = [(sizes[j] - sizes[i]) / (j - i) for i in range(len(sizes)) for j in range(i + 1, len(sizes))]
-    return statistics.median(slopes)
+def growth_per_round(sizes: list[int]) -> float:
+    """The mean change between consecutive rounds, leaving out the single largest jump. The allocator takes a
+    block in a step now and then (up to 160 MiB seen on CI) and then plateaus; a leak adds to every round."""
+    changes = [b - a for a, b in zip(sizes, sizes[1:], strict=False)]
+    changes.remove(max(changes))
+    return sum(changes) / len(changes)
 
 
 if __name__ == "__main__":
