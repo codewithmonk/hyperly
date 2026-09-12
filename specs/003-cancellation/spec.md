@@ -224,7 +224,7 @@ A developer can cancel thousands of requests in a long-running process without i
 
 **Across the feature**
 
-- **FR-018**: The asynchronous client MUST NOT block the event loop for longer than the limit in SC-007 because of cancellation, and clients MUST stay usable after any cancellation.
+- **FR-018**: Cancellation MUST add no event-loop work beyond the per-completion cost of feature 002's bridge (the limits are in SC-007), and clients MUST stay usable after any cancellation.
 - **FR-019**: Existing calls without a token MUST behave as in feature 002.
 - **FR-020**: Behaviour, thread safety, what cancellation cannot undo, how task cancellation and token cancellation differ and differences from Dio MUST be documented, and the parity matrix updated.
 
@@ -244,7 +244,7 @@ A developer can cancel thousands of requests in a long-running process without i
 - **SC-005**: Making 10,000 requests with one never-cancelled token adds no more than 1 MiB over the same without a token.
 - **SC-006**: Every acceptance scenario holds for both clients where it applies, on standard and free-threaded Python.
 
-- **SC-007**: While 1,000 requests on one token are cancelled at once, and while 5,000 cancels run in random phases, the asynchronous client's event loop is never blocked for longer than the limit used for feature 002 (50 ms; 100 ms on macOS Intel in CI).
+- **SC-007**: (a) While 1,000 requests on one token are cancelled at once, the asynchronous client's event loop is blocked for no longer than 1.25 times the longest block that feature 002's own burst of 1,000 failed connections causes, plus 10 ms. (b) While 100 requests on one token are cancelled at once, and during each batch of 100 in the random-phase cancels, the loop is never blocked for longer than the limit used for feature 002 (50 ms; 100 ms on macOS Intel in CI). Amended 2026-12-13 on the architect's proposal, approved by the owner: a flat 50 ms for 1,000 cancels cannot be met while 002's bridge takes the GIL once per completed future (cancels measured 26 to 175 ms, 002's burst 73 to 94 ms). A follow-up feature may batch completions in the bridge and then restore a flat limit. The test compares the best of five cancel runs with the median of five failure runs, alternated, since single runs vary by a factor of two on one machine.
 - **SC-008**: After 1,000 cancelled 8 MiB downloads in random phases, process memory returns to within 64 MiB of its starting value within 5 s. (Calibrated on the first runs, 2026-12-13: with the server in its own process, the client's memory moved by -5 to +36 MiB between runs with no trend that points to a leak, so 8 MiB was inside the noise; 64 MiB still catches a leak of 64 KiB per cancelled download, and a retained body would show as hundreds of MiB.)
 
 ## Assumptions

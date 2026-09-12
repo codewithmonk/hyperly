@@ -1,4 +1,4 @@
-"""Story 2: cancelling the asyncio task versus cancelling the token (FR-009). The burst test for SC-007 waits for the owner's decision on its wording.."""
+"""Story 2: cancelling the asyncio task versus cancelling the token (FR-009)."""
 
 from __future__ import annotations
 
