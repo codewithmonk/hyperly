@@ -112,6 +112,7 @@ HyperlyError
 ├── RedirectError              carries `history`
 ├── StreamError                reading a stream twice or after closing
 ├── ClientClosedError
+├── RequestCancelled           a `CancelToken` stopped the call; outside TransportError and TimeoutError
 └── TransportError
     ├── DnsError
     ├── ConnectError
@@ -207,3 +208,38 @@ with hyperly.Client(base_url="http://127.0.0.1:8000/api", headers={"Accept": "ap
     client.get("items", params={"tag": ["x", "y"], "page": 2}, headers={"X-Request-ID": "1"})
     client.request("PROPFIND", "items")
 ```
+
+## Cancellation
+
+```python
+token = hyperly.CancelToken()
+threading.Timer(2, token.cancel, args=("user left",)).start()
+try:
+    client.get(url, cancel_token=token)
+except hyperly.RequestCancelled as e:
+    print(e.reason)      # "user left"
+```
+
+A `CancelToken` stops every request it is passed to, in any phase: waiting for a slot, name lookup, connect, TLS, sending, waiting for headers, redirects, and while the body is read. One token can govern many requests, on many clients, threads and event loops (`test_cancel_shared.py`). `cancel(reason=None)` never blocks or raises, may be called from any thread, and is idempotent: the first reason is kept. A token cannot be reset; once cancelled, every later request with it fails at once, before any network use (`test_cancel_token.py`). `is_cancelled`, `reason` (`None` while live), `raise_if_cancelled()`, `wait(timeout)` and `await wait_async()` let your own code follow the token.
+
+**The error.** `RequestCancelled` carries `reason`, `request`, and `response` only when the final response's status and headers had arrived (then with an empty body and no history; a cancel between redirect hops attaches nothing). Its message and `repr` never contain the reason, credentials or query values (`test_cancel_errors.py`). It is not a `TransportError` or a `TimeoutError`: a cancel is never reported as a timeout, and a timeout or connection failure is never reported as a cancel.
+
+**Which outcome you get**, first match wins (the one definition, in the 003 data model):
+
+1. the asyncio task was cancelled: `asyncio.CancelledError`. Cancelling the task is not the same as cancelling the token: it leaves the token live and is never wrapped (`test_cancel_task.py`);
+2. Ctrl-C ended a blocked sync call on the main thread: `KeyboardInterrupt`, or whatever your own handler raised; a handler that does not raise leaves the call running (`test_cancel_sync.py`);
+3. a time limit had been seen to pass: that timeout error;
+4. the token was cancelled before the call returned: `RequestCancelled`. A call has returned once its last check has run, so a response that completed a moment before `cancel()` is discarded if the call had not returned yet (`test_cancel_race.py`, `test_cancel_final_check.py`);
+5. otherwise the result as without a token. Cancelling after a call has returned changes nothing; the response stays usable (`test_cancel_shared.py`).
+
+**Streams.** A cancel while a read is blocked ends it within 100 ms. A cancel while nobody is reading closes the connection and frees the slot at once, and the next read raises `RequestCancelled`. `close()` still wins over a later read and raises `StreamError`. A body that was only partly received is never reused for another request, and on HTTP/2 only the cancelled stream stops (`test_cancel_body.py`).
+
+**Speed and threads.** Every phase ends within 100 ms of `cancel()` (`test_cancel_phases.py`). The sync client waits with the GIL released and looks at signals every 50 ms; Ctrl-C ends a blocked call within 100 ms on Linux and macOS, and within 250 ms on Windows (`test_cancel_sync.py`). On the async client, each ended call needs a moment on the event loop like any completion, so cancelling about a thousand requests at once can pause the loop for tens of milliseconds (26 to 175 ms measured on Linux; feature 002's own burst of a thousand failures measured 73 to 94 ms). Cancel in batches if that matters.
+
+**What cancellation cannot undo.**
+
+- **Stalled upload.** If the server has stopped reading a large upload, the call returns and the slot is freed at once and the request body is released from memory, but the connection stays open until the operating system gives up: about 30 s on Linux; on macOS and Windows no release was seen within 600 s, so no bound is promised there (`test_cancel_leaks.py`, the probe in `scripts/probe_stalled_upload.py`). The same holds after `SendTimeout` and `DeadlineExceeded` from the timeouts above. If that matters, bound it outside Hyperly: idle or request timeouts on the server, or a proxy in front of it that closes stalled uploads.
+- **Name lookups.** The system's name lookup cannot be stopped. The call and slot return at once; the lookup's thread finishes on its own. The runtime's helper pool has room for 512 such threads; beyond that new lookups wait for one to end.
+- **Data already delivered.** Data the server sent before it noticed the close is not recalled, and no size limit is promised for it. Hyperly reads no more of the request body after `cancel()` returns.
+
+**Differences from Dio.** One token for any number of requests and a distinct error type rather than a flag on a generic error; the reason can be any object; there is no callback list, so wait on the token instead; a cancelled token stays cancelled; the reason is never part of the message.

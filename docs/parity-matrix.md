@@ -20,5 +20,7 @@ Reference: Dio. Status values: `done`, `partial`, `none`.
 | Headers | `Headers` (case-insensitive, multi-value) | done | done | `tests/unit/test_headers.py` | values decoded as latin-1; HTTP/2 does not preserve name casing |
 | Status validation | `validate_status=`, `raise_for_status()` | done | done | `tests/integration/test_status.py` | **Deliberate difference from Dio:** every status returns a `Response` unless a rule says otherwise |
 | `receiveDataWhenStatusError` | `receive_error_body=` | done | done | `test_status.py` | default on, within the body limit |
-| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | no cancel class yet |
+| Exceptions | `HyperlyError` tree | partial | done | `test_error_taxonomy.py`, `test_error_*.py` | `RequestCancelled` for a cancel |
 | Body-size bound | `max_body_size` | done | done | `test_body_limit.py`, `test_memory_bound.py` | Dio has no built-in cap; default is 64 MiB |
+| Cancellation | `CancelToken`, `cancel_token=`, `RequestCancelled` | done | done | `tests/integration/test_cancel_*.py` | one token for many requests; reason is any object, never in the message; no callbacks (wait on the token); a cancelled token stays cancelled; a stalled upload's connection stays open until the operating system gives up (about 30 s on Linux, unbounded on macOS and Windows) |
+| Cancelling a stalled upload's socket | none yet | none | none | `test_cancel_leaks.py` (call, slot and memory only) | follow-up feature `specs/004-stalled-upload-socket`; needs control of the socket, which reqwest does not expose |
