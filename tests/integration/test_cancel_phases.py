@@ -8,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 
 import pytest
-from hyperly import AsyncClient, CancelToken, RequestCancelled
+from hyperly import AsyncClient, CancelToken, Client, RequestCancelled
 
 from tests.support.server import Route, TestServer
 
@@ -114,5 +114,71 @@ async def test_client_still_works_after_each_cancel(server: TestServer) -> None:
             token = CancelToken()
             await cancelled_within_limit(get, url, token)
         assert (await client.get(server.url("/ok"))).text == "fine"  # type: ignore[attr-defined]
+    finally:
+        release.set()
+
+
+async def test_cancel_while_sending_to_a_server_that_keeps_reading(server: TestServer) -> None:
+    """A large upload to a server that reads it all and then holds the reply: the cancel lands once the
+    body has been taken, in the wait for the headers, and the next call still works."""
+    release = threading.Event()
+    server.route("/hold", Route(hold=release))
+    client = AsyncClient()
+    token = CancelToken()
+    task = asyncio.ensure_future(
+        client.post(server.url("/hold"), content=bytes(8 * 1024 * 1024), cancel_token=token, timeout=None)
+    )
+    await asyncio.sleep(0.5)
+    assert not task.done()
+    token.cancel("stop")
+    try:
+        with pytest.raises(RequestCancelled):
+            await task
+        await wait_for_close(server)
+    finally:
+        release.set()
+
+
+async def test_cancel_during_tcp_connect() -> None:
+    """A connect that cannot complete: TEST-NET-1 is not routed. Skipped where the network answers at once."""
+    token = CancelToken()
+    client = AsyncClient()
+    task = asyncio.ensure_future(client.get("http://192.0.2.1/", cancel_token=token, timeout=None))
+    await asyncio.sleep(0.3)
+    if task.done():
+        pytest.skip("this network refuses the address at once, so there is no connect phase to cancel")
+    started = time.monotonic()
+    token.cancel("stop")
+    with pytest.raises(RequestCancelled):
+        await task
+    assert time.monotonic() - started < LIMIT
+
+
+def test_the_sync_client_ends_in_every_phase_too(server: TestServer) -> None:
+    release = threading.Event()
+    held = server.route("/hold", Route(hold=release))
+    server.route("/start", Route(status=302, headers=[("Location", "/hold")]))
+    server.route("/ok", Route(body=b"fine"))
+    client = Client(max_requests=1)
+    try:
+        for url in (held, server.url("/start")):
+            token = CancelToken()
+            threading.Timer(SETTLE, token.cancel, args=("stop",)).start()
+            started = time.monotonic()
+            with pytest.raises(RequestCancelled) as ei:
+                client.get(url, cancel_token=token, timeout=None)
+            assert time.monotonic() - started < SETTLE + LIMIT
+            assert ei.value.reason == "stop"
+        # queued behind a call that holds the only slot, then cancelled: the queue keeps moving
+        blocker = threading.Thread(target=lambda: client.get(held, timeout=None))
+        blocker.start()
+        time.sleep(SETTLE)
+        token = CancelToken()
+        threading.Timer(SETTLE, token.cancel).start()
+        with pytest.raises(RequestCancelled):
+            client.get(server.url("/ok"), cancel_token=token, timeout=None)
+        release.set()
+        blocker.join(10)
+        assert client.get(server.url("/ok")).text == "fine"
     finally:
         release.set()
