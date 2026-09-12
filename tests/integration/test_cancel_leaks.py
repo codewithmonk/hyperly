@@ -186,7 +186,7 @@ def test_1000_cancelled_8_mib_downloads_return_the_memory() -> None:
     """In a fresh process: see `tests/support/download_memory.py` (SC-008)."""
     root = Path(__file__).resolve().parents[2]
     out = subprocess.run(
-        [sys.executable, "-m", "tests.support.download_memory"], cwd=root, capture_output=True, text=True, timeout=120
+        [sys.executable, "-m", "tests.support.download_memory"], cwd=root, capture_output=True, text=True, timeout=240
     )
     assert out.returncode == 0, out.stdout + out.stderr
 

@@ -1,21 +1,23 @@
 """SC-008, run in a fresh process so the baseline is not an earlier test's allocator state:
-1,000 cancelled 8 MiB downloads in random phases must leave memory within LIMIT of the baseline.
-Exit code 0 on success; prints the numbers."""
+ROUNDS rounds of 1,000 cancelled 8 MiB downloads in random phases must not make memory grow by more than
+MAX_SLOPE per round (the median slope across rounds). Exit code 0 on success; prints the numbers."""
 
 from __future__ import annotations
 
 import asyncio
 import gc
 import random
+import statistics
 import subprocess
 import sys
-import time
 
 import psutil
 from hyperly import AsyncClient, CancelToken
 
 MIB = 1024 * 1024
-LIMIT = 64 * MIB  # calibrated, see SC-008
+WARMUP = 15  # the 50 open downloads fill the allocator over about 15 rounds, then it plateaus
+ROUNDS = 25
+MAX_SLOPE = 8 * MIB  # per round of 1,000 downloads: about 8 KiB per cancelled download, see SC-008
 
 
 def trim() -> None:
@@ -41,7 +43,7 @@ async def main(url: str) -> int:
     client = AsyncClient(max_requests=50)
     process = psutil.Process()
 
-    async def round_of_1000() -> None:
+    async def round_of_1000() -> int:
         for _ in range(20):
             tokens = [CancelToken() for _ in range(50)]
             tasks = [asyncio.ensure_future(client.get(url, cancel_token=t, timeout=None)) for t in tokens]
@@ -49,32 +51,25 @@ async def main(url: str) -> int:
             for t in tokens:
                 t.cancel("random")
             await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.sleep(0.2)
+        gc.collect()
+        trim()
+        return process.memory_info().rss
 
-    await round_of_1000()  # warm-up: the allocator reaches its high-water mark, a leak keeps growing
-    await asyncio.sleep(1)
-    gc.collect()
-    trim()
-    base = process.memory_info().rss
-    await round_of_1000()
-    end = time.monotonic() + 5
-    while True:
-        gc.collect()
-        trim()
-        now = process.memory_info().rss
-        if now <= base + LIMIT or time.monotonic() > end:
-            break
-        await asyncio.sleep(0.1)
-    # Two more rounds, for the log only: memory the allocator keeps stops growing, a leak does not.
-    later = []
-    for _ in range(2):
+    for _ in range(WARMUP):
         await round_of_1000()
-        gc.collect()
-        trim()
-        later.append(process.memory_info().rss // MIB)
+    sizes = [await round_of_1000() for _ in range(ROUNDS)]
     await client.aclose()
-    print(f"after two more rounds: {later} MiB")
-    print(f"baseline {base // MIB} MiB, after {now // MIB} MiB")
-    return 0 if now <= base + LIMIT else 1
+    slope = median_slope(sizes)
+    print(f"memory after each round (MiB): {[s // MIB for s in sizes]}; median slope {slope / MIB:.1f} MiB per round")
+    return 0 if slope <= MAX_SLOPE else 1
+
+
+def median_slope(sizes: list[int]) -> float:
+    """Theil-Sen: the median slope over all pairs of rounds. A step (the allocator taking a block once) moves it
+    little; memory that grows with every round moves it by the leak per round."""
+    slopes = [(sizes[j] - sizes[i]) / (j - i) for i in range(len(sizes)) for j in range(i + 1, len(sizes))]
+    return statistics.median(slopes)
 
 
 if __name__ == "__main__":
