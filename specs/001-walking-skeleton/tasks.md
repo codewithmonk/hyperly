@@ -46,7 +46,7 @@ The smallest thing every story needs: a native module that builds and imports. E
 Early checks that decide later design. Start them at the beginning and run them alongside the stories; results go to `research.md`. They block only the CI work in User Story 7.
 
 - [X] T007 Spike A (research D-3): prove maturin emits the `abi3-py313` wheel, the `cp314t` wheel and the `abi3t-py315` (or fallback `cp315t`) wheel from this crate; record the exact settings and invocations. File: `specs/001-walking-skeleton/research.md`. Accept: The file has a "Spike A result" section listing the settings and the produced wheel filenames.
-- [ ] T008 Spike C (research D-7): add a throwaway workflow that compiles the crate on macOS x86_64, macOS arm64, Windows x86_64 (prebuilt NASM) and Windows arm64 (clang-cl), and record the outcomes. File: `specs/001-walking-skeleton/research.md`. Accept: The file has a "Spike C result" section with pass or fail per target and the workflow run links.
+- [X] T008 Spike C (research D-7): add a throwaway workflow that compiles the crate on macOS x86_64, macOS arm64, Windows x86_64 (prebuilt NASM) and Windows arm64 (clang-cl), and record the outcomes. File: `specs/001-walking-skeleton/research.md`. Accept: The file has a "Spike C result" section with pass or fail per target and the workflow run links.
 
 **Checkpoint**: both outcomes recorded; revisit research D-3 or D-7 if either failed.
 
@@ -203,16 +203,16 @@ Early checks that decide later design. Start them at the beginning and run them 
 - [X] T076 [US7] Add the build steps: `cargo test`, `maturin build --release`, then the install-check script on the produced wheel for `tests/packaging`. File: `scripts/pipeline.py`. Accept: A wheel appears in `target/wheels/` and the packaging tests pass from a fresh venv.
 - [X] T077 [US7] Add the test step: run `tests/unit` and `tests/integration` against the installed wheel in the same fresh venv. File: `scripts/pipeline.py`. Accept: Output shows `hyperly.__file__` under the venv's `site-packages` and pytest passes.
 - [X] T078 [P] [US7] Test: with `PIPELINE_INJECT_FAILURE=lint` the pipeline exits non-zero and names the step (spec Story 7 scenario 3). File: `tests/packaging/test_pipeline_fails_on_breakage.py`. Accept: Passes.
-- [ ] T079 [US7] Create the CI workflow with the Linux glibc jobs (x86_64 and aarch64), each running `python scripts/pipeline.py` with Rust build caching. File: `.github/workflows/ci.yml`. Accept: Both jobs green on a pushed branch.
-- [ ] T080 [US7] Add the Linux musl jobs (x86_64 and aarch64) in Alpine containers with `ca-certificates` installed. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
-- [ ] T081 [US7] Add the macOS jobs (x86_64 and arm64); confirm current runner labels first (research D-14). File: `.github/workflows/ci.yml`. Accept: Both jobs green.
-- [ ] T082 [US7] Add the Windows jobs: x86_64 with `AWS_LC_SYS_PREBUILT_NASM=1`, arm64 with the clang-cl component. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
-- [ ] T083 [US7] Add the Python dimension: 3.13, 3.14, 3.14t, 3.15, 3.15t, using the wheel plan recorded by the Spike A task. File: `.github/workflows/ci.yml`. Accept: Every platform runs every applicable interpreter and is green.
-- [ ] T084 [US7] Add a job that uploads each built wheel as an artifact and a second job on a separate clean runner per platform that installs it and runs `tests/packaging` (FR-001, FR-016). File: `.github/workflows/ci.yml`. Accept: The clean-runner install job is green for every platform, and the job log shows wheel download to first successful GET took under 2 minutes (SC-001).
-- [ ] T085 [US7] Add a scheduled workflow that runs the pipeline 10 times on an unchanged commit and fails if outcomes differ or any run exceeds 15 minutes per platform (SC-006). File: `.github/workflows/repeat.yml`. Accept: One scheduled or manual run completes with 10 identical green outcomes.
-- [ ] T086 [US7] Write the pipeline guide: how to run it locally per platform, prerequisites (NASM or `AWS_LC_SYS_PREBUILT_NASM=1` on Windows x86_64, clang-cl on Windows arm64, `ca-certificates` on minimal Linux) and troubleshooting. File: `docs/pipeline.md`. Accept: Every command in the guide was run once and worked.
-- [ ] T087 [US7] Have someone unfamiliar with the project follow the guide on their own platform; record the minutes taken and any gaps in the guide (SC-007). File: `docs/pipeline.md`. Accept: Recorded time is under 30 minutes, or the gaps found are fixed and the walkthrough repeated.
-- [ ] T088 [US7] Delete the throwaway spike workflow now that the CI workflow covers those targets. File: `.github/workflows/spike-awslc.yml`. Accept: The file is gone and the CI workflow is still green.
+- [X] T079 [US7] Create the CI workflow with the Linux glibc jobs (x86_64 and aarch64), each running `python scripts/pipeline.py` with Rust build caching. File: `.github/workflows/ci.yml`. Accept: Both jobs green on a pushed branch.
+- [X] T080 [US7] Add the Linux musl jobs (x86_64 and aarch64) in Alpine containers with `ca-certificates` installed. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
+- [X] T081 [US7] Add the macOS jobs (x86_64 and arm64); confirm current runner labels first (research D-14). File: `.github/workflows/ci.yml`. Accept: Both jobs green.
+- [X] T082 [US7] Add the Windows jobs: x86_64 with `AWS_LC_SYS_PREBUILT_NASM=1`, arm64 with the clang-cl component. File: `.github/workflows/ci.yml`. Accept: Both jobs green.
+- [X] T083 [US7] Add the Python dimension: 3.13, 3.14, 3.14t, 3.15, 3.15t, using the wheel plan recorded by the Spike A task. File: `.github/workflows/ci.yml`. Accept: Every platform runs every applicable interpreter and is green.
+- [x] T084 [US7] Add a job that uploads each built wheel as an artifact and a second job on a separate clean runner per platform that installs it and runs `tests/packaging` (FR-001, FR-016). File: `.github/workflows/ci.yml`. Accept: The clean-runner install job is green for every platform, and the job log shows wheel download to first successful GET took under 2 minutes (SC-001).
+- [X] T085 [US7] Add a scheduled workflow that runs the pipeline 10 times on an unchanged commit and fails if outcomes differ or any run exceeds 15 minutes per platform (SC-006). File: `.github/workflows/repeat.yml`. Accept: One scheduled or manual run completes with 10 identical green outcomes.
+- [X] T086 [US7] Write the pipeline guide: how to run it locally per platform, prerequisites (NASM or `AWS_LC_SYS_PREBUILT_NASM=1` on Windows x86_64, clang-cl on Windows arm64, `ca-certificates` on minimal Linux) and troubleshooting. File: `docs/pipeline.md`. Accept: Every command in the guide was run once and worked.
+- [ ] T087 [US7] **Deferred (2026-12-10, project owner): not required to close 001; SC-007 is unverified.** Have someone unfamiliar with the project follow the guide on their own platform; record the minutes taken and any gaps in the guide (SC-007). File: `docs/pipeline.md`. Accept: Recorded time is under 30 minutes, or the gaps found are fixed and the walkthrough repeated.
+- [X] T088 [US7] Delete the throwaway spike workflow now that the CI workflow covers those targets. File: `.github/workflows/spike-awslc.yml`. Accept: The file is gone and the CI workflow is still green.
 
 **Checkpoint**: pipeline green on all target platforms; injected-failure test passes.
 
@@ -234,7 +234,7 @@ Early checks that decide later design. Start them at the beginning and run them 
 - [X] T095 [US8] Implement `Engine.close()` so the `reqwest::Client` and its pooled connections are dropped, and make later calls raise `HyperlyError`. File: `src/engine.rs`. Accept: T093 engine-level assertions pass.
 - [X] T096 [US8] Add `close`, `__enter__`, `__exit__` to `Client` and `aclose`, `__aenter__`, `__aexit__` to `AsyncClient`, all calling `Engine.close()`. File: `python/hyperly/_client.py`. Accept: T090, T093 pass.
 - [X] T097 [US8] Add the PID guard to the runtime accessor so use after `fork` raises `HyperlyError` (research D-9). File: `src/runtime.rs`. Accept: T094 passes.
-- [ ] T098 [US8] Run T090, T091, T092; fix any leak or hang they expose (runtime threads, pool, abandoned tasks) in `src/runtime.rs` or `src/engine.rs`. File: `src/engine.rs`. Accept: All three pass on Linux, macOS and Windows runners.
+- [X] T098 [US8] Run T090, T091, T092; fix any leak or hang they expose (runtime threads, pool, abandoned tasks) in `src/runtime.rs` or `src/engine.rs`. File: `src/engine.rs`. Accept: All three pass on Linux, macOS and Windows runners.
 
 **Checkpoint**: resources are released and the process exits promptly.
 
@@ -249,7 +249,7 @@ Early checks that decide later design. Start them at the beginning and run them 
 - [X] T102 [P] Test: `sorted(hyperly.__all__)` equals the exact name list in `contracts/python-api.md`. File: `tests/packaging/test_public_names_match_contract.py`. Accept: Passes.
 - [X] T103 Run every scenario in the quickstart against a freshly built wheel and correct any command that does not work. File: `specs/001-walking-skeleton/quickstart.md`. Accept: Each quickstart command was run and produced its stated expected result.
 - [X] T104 Re-run the Constitution Check against the finished code and append the result, including accepted deferrals, to the end of the plan. File: `specs/001-walking-skeleton/plan.md`. Accept: Each of Principles I-X has a final status line with evidence.
-- [ ] T105 Update the open-items list with the final outcomes of Spike A, Spike B, Spike C, the macOS aws-lc check and the runner labels. File: `specs/001-walking-skeleton/research.md`. Accept: The list has no item without an outcome.
+- [X] T105 Update the open-items list with the final outcomes of Spike A, Spike B, Spike C, the macOS aws-lc check and the runner labels. File: `specs/001-walking-skeleton/research.md`. Accept: The list has no item without an outcome.
 
 ---
 
@@ -289,3 +289,11 @@ Total tasks: 105.
 - [X] T108 [US4] Make every `InvalidRequestError` raised from Python validation carry `category`, `host` and `message` like the Rust-raised ones, per data-model.md Library errors.category, Library errors.host, Library errors.message and FR-009 (partial). File: `python/hyperly/_client.py`. Accept: `tests/unit/test_error_messages.py` gains a case asserting those three attributes on a validation error; fails before, passes after.
 - [X] T109 [US1] Make the exception classes report a public `__module__` (`hyperly`) instead of `hyperly._native`, then drop the exemption list from the public-surface test, per FR-002 and T010 (contradicts, MEDIUM). File: `src/error.rs`. Accept: `hyperly.HyperlyError.__module__ == "hyperly"` and `tests/packaging/test_public_surface.py` passes with no exempted names.
 - [X] T110 [US5] Tighten the "stops reading soon after the limit" assertion to a realistic bound (observed: 1.2 MiB sent for a 100 KB limit on a 500 MB body; assert under limit plus 16 MiB), per spec US5/AC1 and T059 (partial, LOW). File: `tests/integration/test_body_limit.py`. Accept: the test passes and fails if the engine buffers the whole body (check by temporarily removing the running-total check).
+
+---
+
+## Phase 14: Convergence
+
+- [X] T111 [US4] Make `get` raise `InvalidRequestError` for a non-`str` `url` (for example `None` or `bytes`) instead of leaking `TypeError`, per data-model.md Request parameters.url and the "bad argument" case in Library errors (partial). File: `python/hyperly/_client.py`. Accept: `Client().get(None)` and `await AsyncClient().get(b"http://x/")` raise `InvalidRequestError` with zero connections; new cases in `tests/unit/test_validation.py` fail before and pass after.
+- [X] T112 [US4] Make `_validated_args` reject an `int` `timeout` too large for a float (for example `10**400`, which raises `OverflowError` in `math.isfinite`) as `InvalidRequestError`, per data-model.md Request parameters.timeout and FR-008 (partial; same family as T106). File: `python/hyperly/_client.py`. Accept: `Client().get(url, timeout=10**400)` raises `InvalidRequestError`; new case in `tests/unit/test_validation.py` fails before and passes after.
+- [X] T113 [US5] Add a test that a response with more than 100 headers is refused with `TransportError` rather than accepted or crashing, so the documented header cap in `docs/walking-skeleton.md` is backed by evidence, per plan: Constitution III and FR-011 (partial; behaviour observed with 150 and 2000 headers, untested). File: `tests/integration/test_header_cap.py`. Accept: the test passes sync and async; 100 headers succeed and 150 raise `TransportError`.

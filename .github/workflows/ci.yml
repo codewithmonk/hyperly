@@ -30,8 +30,6 @@ jobs:
               oses = ["ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-latest", "windows-latest", "windows-11-arm"]
               entries = [{"os": o, "python": p} for o, p in itertools.product(oses, ["3.13", "3.14", "3.14t", "3.15", "3.15t"])
                          if (o, p) != ("windows-11-arm", "3.15t")]
-              entries += [{"os": "ubuntu-latest", "python": "3.13", "container": "alpine:3.22"},
-                          {"os": "ubuntu-24.04-arm", "python": "3.13", "container": "alpine:3.22"}]
           else:
               oses = ["ubuntu-latest", "macos-latest", "windows-latest"]
               entries = [{"os": "ubuntu-latest", "python": "3.13"}, {"os": "ubuntu-latest", "python": "3.14t"},
@@ -40,21 +38,17 @@ jobs:
               f.write(f"matrix={json.dumps({'include': entries})}\noses={json.dumps(oses)}\n")
 
   pipeline:
-    name: ${{ matrix.os }} / py${{ matrix.python }}${{ matrix.container && ' / musl' || '' }}
+    name: ${{ matrix.os }} / py${{ matrix.python }}
     needs: plan
     runs-on: ${{ matrix.os }}
     # macOS runners queue unpredictably; a macOS failure is reported but does not fail the run
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
-    container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       AWS_LC_SYS_PREBUILT_NASM: ${{ startsWith(matrix.os, 'windows') && !contains(matrix.os, 'arm') && '1' || '' }}
     steps:
-      - name: Alpine prerequisites
-        if: matrix.container
-        run: apk add --no-cache build-base curl git bash ca-certificates python3 py3-pip
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: {components: "rustfmt, clippy"}
@@ -69,9 +63,27 @@ jobs:
         run: uv run python scripts/pipeline.py
         env:
           PIPELINE_PYTHON: ${{ matrix.python }}
+          # SC-004's 50 ms is relaxed on macOS Intel only (research.md, Spike C)
+          HEARTBEAT_MAX_GAP_MS: ${{ matrix.os == 'macos-15-intel' && '100' || '50' }}
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel-${{ matrix.os }}-${{ matrix.python }}${{ matrix.container && '-musl' || '' }}
+          name: wheel-${{ matrix.os }}-${{ matrix.python }}
+          path: target/wheels/*.whl
+
+  musl:
+    name: ${{ matrix.os }} / musl
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh scripts/musl.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-3.13-musl
           path: target/wheels/*.whl
 
   clean-install:
@@ -91,11 +103,19 @@ jobs:
           pattern: wheel-${{ matrix.os }}-3.13
           path: wheels
           merge-multiple: true
-      - name: Install the wheel with no toolchain use and run the packaging tests
+      - name: Install the wheel with no toolchain use, make one GET, then run the packaging tests
         shell: bash
         env:
           PIPELINE_PYTHON: "3.13"  # runner system Pythons vary (Windows has 3.12, which the wheel refuses)
         run: |
+          uv python install 3.13  # the interpreter is the environment, so it is outside SC-001's clock
           start=$(date +%s)
+          uv venv -q --python 3.13 .clean
+          py=.clean/bin/python
+          if [ "$RUNNER_OS" = Windows ]; then py=.clean/Scripts/python.exe; fi
+          uv pip install -q --python "$py" wheels/*.whl
+          "$py" scripts/first_get.py
+          took=$(( $(date +%s) - start ))
+          echo "downloaded wheel to first successful GET: $took s (SC-001 budget 120 s)"
+          test "$took" -lt 120
           uv run --no-project python scripts/install_check.py "$(ls wheels/*.whl | head -1)" tests/packaging
-          echo "wheel download to first successful run: $(( $(date +%s) - start )) s (SC-001 budget 120 s)"
