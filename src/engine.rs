@@ -1,31 +1,303 @@
-use crate::error::{EngineError, Kind};
-use crate::fetch::{build_client, fetch, Fetched};
+use crate::error::{map_body_error, EngineError, Kind};
+use crate::exchange::{
+    pairs, read_all, read_chunk, reason, send, Clients, Limits, Pool, SendSpec, Sent,
+};
+use crate::redirect::Policy;
 use crate::runtime::{runtime, same_process};
+use pyo3::ffi;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::PyBytes;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
-type Reply = (u16, Vec<(String, String)>, Py<PyBytes>);
+type Headers = Vec<(String, Vec<u8>)>;
 
-fn to_reply(py: Python<'_>, f: Fetched) -> Reply {
-    (f.status, f.headers, PyBytes::new(py, &f.body).unbind())
+/// The caller's `bytes` as the request body: held, not copied, so a large upload does not
+/// stall the event loop while it is handed over.
+fn shared(body: Option<PyBackedBytes>) -> Option<bytes::Bytes> {
+    body.map(bytes::Bytes::from_owner)
+}
+/// (follow, maximum, allow https to http, allow cross-origin credentials, sensitive names)
+type Redirects = (bool, u32, bool, bool, Vec<String>);
+
+fn policy(r: Redirects) -> Policy {
+    Policy {
+        follow: r.0,
+        max: r.1,
+        allow_downgrade: r.2,
+        allow_cross_origin_auth: r.3,
+        sensitive: r.4,
+    }
+}
+
+/// Builds `bytes` without holding the interpreter lock during a large copy, which would
+/// stall the caller's event loop for as long as the copy takes (tens of ms for 32 MiB).
+fn to_bytes<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if data.len() < 256 * 1024 {
+        return Ok(PyBytes::new(py, data));
+    }
+    // SAFETY: a null source gives an uninitialised bytes object of this length. Nothing else can
+    // see it until it is returned, and every byte is written first.
+    unsafe {
+        let object =
+            ffi::PyBytes_FromStringAndSize(std::ptr::null(), data.len() as ffi::Py_ssize_t);
+        let object = Bound::from_owned_ptr_or_err(py, object)?;
+        let target = ffi::PyBytes_AsString(object.as_ptr()) as usize;
+        py.detach(|| {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), target as *mut u8, data.len());
+        });
+        Ok(object.cast_into_unchecked())
+    }
 }
 
 #[pyclass(frozen)]
 pub struct Engine {
-    client: Mutex<Option<reqwest::Client>>,
+    clients: Mutex<Option<Arc<Clients>>>,
+    /// One permit per request in progress; closed with the client.
+    slots: Arc<Semaphore>,
+}
+
+/// A received response head; the body stays on the wire until read or closed.
+#[pyclass(frozen)]
+pub struct ResponseHandle {
+    #[pyo3(get)]
+    status: u16,
+    #[pyo3(get)]
+    headers: Vec<(String, String)>,
+    #[pyo3(get)]
+    url: String,
+    #[pyo3(get)]
+    reason: String,
+    #[pyo3(get)]
+    method: String,
+    #[pyo3(get)]
+    request_url: String,
+    #[pyo3(get)]
+    sent_headers: Vec<(String, String)>,
+    #[pyo3(get)]
+    history: Vec<(u16, String, String)>,
+    host: String,
+    bodiless: bool,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+    stream: Arc<Stream>,
+}
+
+type Unread = (reqwest::Response, tokio::sync::OwnedSemaphorePermit);
+
+/// The unread body. Shared with the future of an async read, which outlives the call.
+struct Stream {
+    body: Mutex<Option<Unread>>,
+    closed: AtomicBool,
+    read: AtomicU64,
+    /// An error met while filling a batch, delivered on the next read.
+    failed: Mutex<Option<EngineError>>,
+}
+
+impl ResponseHandle {
+    fn new(sent: Sent) -> Self {
+        let status = sent.response.status().as_u16();
+        // These never have a body: reading would only trip the decompressor over nothing.
+        let bodiless = sent.final_method == "HEAD" || matches!(status, 204 | 205 | 304);
+        ResponseHandle {
+            status,
+            headers: pairs(sent.response.headers()),
+            url: sent.response.url().to_string(),
+            reason: reason(&sent.response),
+            method: sent.method,
+            request_url: sent.url,
+            sent_headers: sent.headers,
+            history: sent.history,
+            host: sent.host,
+            bodiless,
+            receive: sent.receive,
+            deadline: sent.deadline,
+            stream: Arc::new(Stream {
+                body: Mutex::new(Some((sent.response, sent.slot))),
+                closed: AtomicBool::new(false),
+                read: AtomicU64::new(0),
+                failed: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn next(&self) -> Result<Option<Unread>, EngineError> {
+        if self.bodiless {
+            self.stream.body.lock().unwrap().take(); // nothing to read: free the slot
+            return Ok(None);
+        }
+        if let Some(e) = self.stream.failed.lock().unwrap().take() {
+            return Err(e);
+        }
+        Ok(self.stream.body.lock().unwrap().take())
+    }
+
+    fn take(&self) -> Result<Unread, EngineError> {
+        self.stream.body.lock().unwrap().take().ok_or_else(|| {
+            EngineError::new(
+                Kind::Misuse,
+                Some(&self.host),
+                "response body already consumed",
+            )
+        })
+    }
+}
+
+#[pymethods]
+impl ResponseHandle {
+    fn read_all<'py>(
+        &self,
+        py: Python<'py>,
+        max_size: Option<u64>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
+        let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
+        let body = py.detach(|| {
+            let _slot = slot;
+            if bodiless {
+                return Ok(Vec::new());
+            }
+            runtime().block_on(read_all(response, &self.host, max_size, receive, deadline))
+        });
+        match body {
+            Ok(b) => to_bytes(py, &b),
+            Err(e) => Err(e.into_pyerr(py)),
+        }
+    }
+
+    fn read_all_async<'py>(
+        &self,
+        py: Python<'py>,
+        max_size: Option<u64>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (response, slot) = self.take().map_err(|e| e.into_pyerr(py))?;
+        let host = self.host.clone();
+        let (bodiless, receive, deadline) = (self.bodiless, self.receive, self.deadline);
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let _slot = slot;
+            let body = if bodiless {
+                Ok(Vec::new())
+            } else {
+                read_all(response, &host, max_size, receive, deadline).await
+            };
+            Python::attach(|py| match body {
+                Ok(b) => to_bytes(py, &b).map(Bound::unbind),
+                Err(e) => Err(e.into_pyerr(py)),
+            })
+        })
+    }
+
+    /// The next piece, or `None` at the end. `max_total` bounds all pieces together.
+    fn read_chunk<'py>(
+        &self,
+        py: Python<'py>,
+        max_total: Option<u64>,
+    ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        let Some(response) = self.next().map_err(|e| e.into_pyerr(py))? else {
+            return Ok(None);
+        };
+        let (stream, receive, deadline) = (&self.stream, self.receive, self.deadline);
+        let piece = py.detach(|| {
+            runtime().block_on(piece(
+                stream, response, &self.host, max_total, receive, deadline,
+            ))
+        });
+        piece
+            .map(|p| p.map(|b| PyBytes::new(py, &b)))
+            .map_err(|e| e.into_pyerr(py))
+    }
+
+    fn read_chunk_async<'py>(
+        &self,
+        py: Python<'py>,
+        max_total: Option<u64>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let response = self.next().map_err(|e| e.into_pyerr(py))?;
+        let (stream, receive, deadline) = (Arc::clone(&self.stream), self.receive, self.deadline);
+        let host = self.host.clone();
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let result = match response {
+                Some(r) => piece(&stream, r, &host, max_total, receive, deadline).await,
+                None => Ok(None),
+            };
+            Python::attach(|py| {
+                result
+                    .map(|p| p.map(|b| PyBytes::new(py, &b).unbind()))
+                    .map_err(|e| e.into_pyerr(py))
+            })
+        })
+    }
+
+    fn close(&self) {
+        self.stream.closed.store(true, SeqCst);
+        self.stream.body.lock().unwrap().take();
+    }
+}
+
+/// Decompressors hand out 4 KiB at a time; without batching, each would cost a call from Python.
+const BATCH: usize = 64 * 1024;
+
+/// One read; the response goes back unless it ended, failed, or was closed meanwhile.
+async fn piece(
+    stream: &Stream,
+    (mut response, slot): Unread,
+    host: &str,
+    max_total: Option<u64>,
+    receive: Option<Duration>,
+    deadline: Option<Instant>,
+) -> Result<Option<bytes::Bytes>, EngineError> {
+    let Some(first) = read_chunk(&mut response, host, receive, deadline).await? else {
+        return Ok(None);
+    };
+    let mut ended = false;
+    let chunk = if first.len() >= BATCH {
+        first
+    } else {
+        let mut batch = first.to_vec();
+        // Add only what is ready now: a zero timeout polls once and never waits.
+        while batch.len() < BATCH && !ended {
+            match tokio::time::timeout(Duration::ZERO, response.chunk()).await {
+                Err(_) => break,
+                Ok(Ok(Some(more))) => batch.extend_from_slice(&more),
+                Ok(Ok(None)) => ended = true,
+                Ok(Err(e)) => {
+                    *stream.failed.lock().unwrap() = Some(map_body_error(&e, host));
+                    ended = true;
+                }
+            }
+        }
+        batch.into()
+    };
+    let length = chunk.len() as u64;
+    let total = stream.read.fetch_add(length, SeqCst) + length;
+    if max_total.is_some_and(|max| total > max) {
+        return Err(EngineError::new(
+            Kind::TooLarge,
+            Some(host),
+            "body exceeds max_body_size",
+        ));
+    }
+    let mut unread = stream.body.lock().unwrap();
+    if !ended && !stream.closed.load(SeqCst) {
+        *unread = Some((response, slot));
+    }
+    Ok(Some(chunk))
 }
 
 impl Engine {
-    fn client(&self) -> Result<reqwest::Client, EngineError> {
+    fn clients(&self) -> Result<Arc<Clients>, EngineError> {
         if !same_process() {
             return Err(EngineError::new(
-                Kind::Closed,
+                Kind::Misuse,
                 None,
                 "client used after fork",
             ));
         }
-        self.client
+        self.clients
             .lock()
             .unwrap()
             .clone()
@@ -35,43 +307,84 @@ impl Engine {
 
 #[pymethods]
 impl Engine {
+    // the private engine contract passes primitives positionally
+    #![allow(clippy::too_many_arguments)]
+
     #[new]
-    fn new() -> PyResult<Self> {
-        let c = build_client().map_err(|_| {
-            pyo3::exceptions::PyRuntimeError::new_err("could not build the HTTP client")
-        })?;
-        Ok(Engine {
-            client: Mutex::new(Some(c)),
-        })
+    fn new(max_requests: usize, max_idle_per_host: usize, idle_timeout: Option<f64>) -> Self {
+        let pool = Pool {
+            max_idle_per_host,
+            idle_timeout: idle_timeout.and_then(|s| Duration::try_from_secs_f64(s).ok()),
+        };
+        Engine {
+            clients: Mutex::new(Some(Arc::new(Clients::new(pool)))),
+            slots: Arc::new(Semaphore::new(max_requests)),
+        }
     }
 
-    fn get_blocking(
+    fn send_blocking(
         &self,
         py: Python<'_>,
+        method: String,
         url: String,
-        timeout: f64,
-        max_body_size: u64,
-    ) -> PyResult<Reply> {
-        let client = self.client().map_err(|e| e.into_pyerr(py))?;
-        let r = py.detach(|| runtime().block_on(fetch(&client, &url, timeout, max_body_size)));
-        r.map(|f| to_reply(py, f)).map_err(|e| e.into_pyerr(py))
+        headers: Headers,
+        scoped_headers: Headers,
+        scope_url: Option<String>,
+        body: Option<PyBackedBytes>,
+        limits: Limits,
+        redirects: Redirects,
+    ) -> PyResult<ResponseHandle> {
+        let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
+        let spec = SendSpec {
+            method,
+            url,
+            headers,
+            scoped_headers,
+            scope_url,
+            body: shared(body),
+            limits,
+            redirects: policy(redirects),
+        };
+        let slots = Arc::clone(&self.slots);
+        py.detach(|| runtime().block_on(send(&clients, slots, spec)))
+            .map(ResponseHandle::new)
+            .map_err(|e| e.into_pyerr(py))
     }
 
-    fn get_async<'py>(
+    fn send_async<'py>(
         &self,
         py: Python<'py>,
+        method: String,
         url: String,
-        timeout: f64,
-        max_body_size: u64,
+        headers: Headers,
+        scoped_headers: Headers,
+        scope_url: Option<String>,
+        body: Option<PyBackedBytes>,
+        limits: Limits,
+        redirects: Redirects,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let client = self.client().map_err(|e| e.into_pyerr(py))?;
+        let clients = self.clients().map_err(|e| e.into_pyerr(py))?;
+        let spec = SendSpec {
+            method,
+            url,
+            headers,
+            scoped_headers,
+            scope_url,
+            body: shared(body),
+            limits,
+            redirects: policy(redirects),
+        };
+        let slots = Arc::clone(&self.slots);
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let r = fetch(&client, &url, timeout, max_body_size).await;
-            Python::attach(|py| r.map(|f| to_reply(py, f)).map_err(|e| e.into_pyerr(py)))
+            send(&clients, slots, spec)
+                .await
+                .map(ResponseHandle::new)
+                .map_err(|e| Python::attach(|py| e.into_pyerr(py)))
         })
     }
 
     fn close(&self) {
-        self.client.lock().unwrap().take();
+        self.clients.lock().unwrap().take();
+        self.slots.close(); // waiting requests fail at once; running ones keep their permits
     }
 }

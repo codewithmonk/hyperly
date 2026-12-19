@@ -89,6 +89,7 @@ jobs:
   clean-install:
     name: clean install on ${{ matrix.os }}
     needs: [plan, pipeline]
+    if: ${{ !cancelled() }}  # still check the other platforms when one gets no runner
     runs-on: ${{ matrix.os }}
     continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     strategy:

@@ -96,7 +96,7 @@ Approach: a CI-independent test CA. `trustme` issues a certificate for 127.0.0.1
 - Only Linux x86_64 was built or run. Spike C, the macOS aws-lc check and runner labels are not done.
 
 ### Spike C result (D-7)
-No throwaway workflow was needed: `ci.yml` built the crate on every target in [run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063) (2026-12-10).
+No throwaway workflow was needed: `ci.yml` built the crate on every target in run 48409502063 (2026-12-10).
 
 | Target | Runner | Result |
 |---|---|---|
@@ -105,13 +105,13 @@ No throwaway workflow was needed: `ci.yml` built the crate on every target in [r
 | Windows x86_64 (prebuilt NASM) | `windows-latest` | pass |
 | Windows arm64 | `windows-11-arm` | pass, with no extra clang-cl install step |
 
-Deviation from SC-004: `test_large_body_does_not_block_loop` failed twice on `macos-15-intel` / 3.15 (85 ms and 50.57 ms against 50 ms), so CI allows 100 ms on `macos-15-intel` only. Every other runner, including macOS arm64 (`macos-latest`), keeps 50 ms. **Open:** [run 48504315992](https://github.com/codewithmonk/hyperly/actions/runs/48504315992) then saw 146 ms on `macos-latest` / 3.15, and the `macos-15-intel` clean install took 250 s against SC-001's 120 s (other platforms: 2 to 7 s). Neither cause is known. [Run 48508472753](https://github.com/codewithmonk/hyperly/actions/runs/48508472753) passed every job, including both macOS 3.15 ones, so the arm64 gap is intermittent; the Intel clean install took 121 s, still over the budget. The [10-run repeat](https://github.com/codewithmonk/hyperly/actions/runs/48409509582) on Linux passed 10 of 10, 25 to 42 s per run.
+Deviation from SC-004: `test_large_body_does_not_block_loop` failed twice on `macos-15-intel` / 3.15 (85 ms and 50.57 ms against 50 ms), so CI allows 100 ms on `macos-15-intel` only. Every other runner, including macOS arm64 (`macos-latest`), keeps 50 ms. **Open:** run 48504315992 then saw 146 ms on `macos-latest` / 3.15, and the `macos-15-intel` clean install took 250 s against SC-001's 120 s (other platforms: 2 to 7 s). Neither cause is known. Run 48508472753 passed every job, including both macOS 3.15 ones, so the arm64 gap is intermittent; the Intel clean install took 121 s, still over the budget. **Resolved for SC-001:** that timer included installing Python and test tools and made no request. Timed from the downloaded wheel to a first GET, run 48518945876 (all 38 jobs passed) took 1 to 2 s on all six platforms. The intermittent arm64 gap stays open. The Actions runs were deleted on 2026-12-10, so run numbers here are for reference only. The 10-run repeat on Linux passed 10 of 10, 25 to 42 s per run.
 
 ## 3. Open items carried forward
 1. R-1 positive-HTTPS test approach (D-6): **resolved**, Spike B above (Linux only).
 2. maturin dual abi3 / abi3t emission (D-3): **resolved**, abi3-py313 + cp314t + cp315t; abi3t not emitted by maturin/PyO3 yet. Revisit when it is.
-3. macOS aws-lc toolchain (D-7): **resolved**, builds on both macOS runners ([run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063)).
-4. Runner labels (D-14): **resolved**, `macos-15-intel`, `macos-latest`, `windows-11-arm`, `ubuntu-24.04-arm` all ran jobs ([run 48409502063](https://github.com/codewithmonk/hyperly/actions/runs/48409502063)).
+3. macOS aws-lc toolchain (D-7): **resolved**, builds on both macOS runners (run 48409502063).
+4. Runner labels (D-14): **resolved**, `macos-15-intel`, `macos-latest`, `windows-11-arm`, `ubuntu-24.04-arm` all ran jobs (run 48409502063).
 5. Spike C (Windows/macOS aws-lc builds): **resolved**, Spike C result above.
 
 Sources: crates.io API (reqwest 0.13.5, pyo3 0.30.1, pyo3-async-runtimes 0.30.0); PyO3 CHANGELOG (0.28.0, 0.29.0); maturin Changelog 1.16.0; reqwest CHANGELOG and `client.rs`; pyo3-async-runtimes `generic.rs` and CHANGELOG; https://devguide.python.org/versions/; https://peps.python.org/pep-0803/; https://aws.github.io/aws-lc-rs/ (Linux, Windows, platform-support pages).
